@@ -4,7 +4,8 @@
  * A natural madd is a long vowel written with a carrier letter that carries no
  * vowel of its own, after the short vowel it lengthens: fatha + alif, damma +
  * waw, kasra + yaa (see `madd.ts`). The madd letter, its carrier and its kind
- * are all in the text, so an author never has to mark them.
+ * are all in the text, so an author never has to mark them. The letter before
+ * the madd may also carry a shadda with its short vowel (حَمَّام).
  *
  * The kind sets the default count (how many beats the sound is held):
  * - `natural`: the madd is followed by an ordinary letter, or ends the word. 2 counts.
@@ -21,7 +22,7 @@
  * backend and in `src/server`). Pure; it needs only `harakat` and `madd`.
  */
 
-import { harakaFromMarks, wordLetterUnits } from './harakat';
+import { decomposeHaraka, harakaFromMarks, wordLetterUnits } from './harakat';
 import { MADD_CARRIER_BY_HARAKA, type MaddHaraka } from './madd';
 
 export const MADD_KINDS = ['natural', 'muttasil', 'lazim'] as const;
@@ -89,7 +90,7 @@ export function detectMadds(text: string): DetectedMadd[] {
   for (let i = 1; i < units.length; i++) {
     const unit = units[i] ?? '';
     const before = harakaFromMarks(units[i - 1] ?? '');
-    const haraka = before ? SHORT_VOWEL_OF[before] : undefined;
+    const haraka = before ? SHORT_VOWEL_OF[decomposeHaraka(before).base] : undefined;
     if (!haraka) continue;
     const carrier = MADD_CARRIER_BY_HARAKA[haraka];
     if (!CARRIER_CHAR[carrier].includes(baseOf(unit))) continue;

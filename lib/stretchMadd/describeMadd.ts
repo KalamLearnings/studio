@@ -5,7 +5,14 @@
  * save check never disagree. Pure.
  */
 
-import { detectMadds, MADD_KINDS, wordLetterUnits, type MaddKind } from "@kalam/curriculum-schemas";
+import {
+  decomposeHaraka,
+  detectMadds,
+  harakaFromMarks,
+  MADD_KINDS,
+  wordLetterUnits,
+  type MaddKind,
+} from "@kalam/curriculum-schemas";
 
 export const MADD_KIND_LABELS: Record<MaddKind, string> = {
   natural: "Natural (madd tabi'i)",
@@ -19,6 +26,8 @@ export const MADD_COUNTS_OPTIONS = [2, 3, 4, 5, 6] as const;
 export type MaddDescription =
   | { status: "empty" }
   | { status: "none" }
+  /** No madd, and a long letter follows a letter written without a vowel (ظا). */
+  | { status: "missing-vowel" }
   | { status: "many"; count: number }
   | {
       status: "one";
@@ -32,11 +41,25 @@ export type MaddDescription =
       defaultCounts: number;
     };
 
+const LONG_LETTERS = new Set(["ا", "و", "ي", "ى"]);
+
+/** True when a bare long letter follows a letter that has no vowel of its own. */
+function longLetterLacksVowel(units: readonly string[]): boolean {
+  return units.some((unit, i) => {
+    const before = units[i - 1]?.trim();
+    if (!before || !LONG_LETTERS.has(unit)) return false;
+    const haraka = harakaFromMarks(before);
+    return haraka === null || decomposeHaraka(haraka).base === "none";
+  });
+}
+
 export function describeMadd(text: string | undefined): MaddDescription {
   const word = (text ?? "").trim();
   if (word.length === 0) return { status: "empty" };
   const found = detectMadds(word);
-  if (found.length === 0) return { status: "none" };
+  if (found.length === 0) {
+    return { status: longLetterLacksVowel(wordLetterUnits(word)) ? "missing-vowel" : "none" };
+  }
   const [madd] = found;
   if (found.length > 1 || !madd) return { status: "many", count: found.length };
   const units = wordLetterUnits(word);

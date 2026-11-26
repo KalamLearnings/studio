@@ -19,6 +19,25 @@ describe("describeMadd", () => {
     expect(describeMadd("قَالَ قِيلَ")).toEqual({ status: "many", count: 2 });
   });
 
+  it("accepts a short vowel that comes with a shadda", () => {
+    expect(describeMadd("حَمَّام")).toMatchObject({ status: "one", position: 3, kind: "natural" });
+    expect(describeMadd("سَيَّارَة")).toMatchObject({ status: "one", position: 3, kind: "natural" });
+    for (const word of ["بَّا", "بُّو", "بِّي"]) {
+      expect(describeMadd(word)).toMatchObject({ status: "one", position: 2 });
+    }
+    // Two madds: the lazim alif and the yaa after لِّ.
+    expect(describeMadd("الضَّالِّينَ")).toEqual({ status: "many", count: 2 });
+  });
+
+  it("says when a long letter lacks the vowel before it", () => {
+    for (const word of ["ظا", "نور", "فيل", "بّا"]) {
+      expect(describeMadd(word)).toEqual({ status: "missing-vowel" });
+    }
+    for (const word of ["كَتَبَ", "قَوْل", "بَيْت", "ولد"]) {
+      expect(describeMadd(word)).toEqual({ status: "none" });
+    }
+  });
+
   it("uses the override over the default", () => {
     const d = describeMadd("قَالَ");
     expect(effectiveCounts(d, undefined)).toBe(2);

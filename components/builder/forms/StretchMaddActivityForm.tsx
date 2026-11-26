@@ -82,6 +82,12 @@ export function StretchMaddActivityForm({
               ). Type: <strong>{madd.kindLabel}</strong>. It is held for{" "}
               <strong>{counts} counts</strong>.
             </>
+          ) : madd.status === "missing-vowel" ? (
+            <>
+              No madd found. Add the short vowel before the long letter: fatha
+              before ا, damma before و, kasra before ي. For example, type ظَا,
+              not ظا.
+            </>
           ) : madd.status === "none" ? (
             <>
               This word has <strong>no madd</strong>. Pick a word with a long

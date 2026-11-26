@@ -5,11 +5,13 @@
  * policy, made for Studio's library). Studio never writes it: uploads and
  * labels go through `lib/api/assets.ts`.
  *
- * When the registry cannot be read (an environment without CM-B5), these
- * return nothing and the screens show every file as "not in registry".
+ * Where the backend has no registry (`assetRegistry` off, PROD) or it cannot
+ * be read, these return nothing and the screens show every file as "not in
+ * registry".
  */
 
 import { createClient } from '@/lib/supabase/client';
+import { currentBackendCapabilities } from '@/lib/backend/useBackendCapabilities';
 import type {
   AssetLabel,
   AssetMedia,
@@ -102,7 +104,7 @@ function toEntry(row: AssetRow): RegistryEntry {
 /** The registry rows for these ids (ids without a row are absent from the map). */
 export async function getRegistryEntries(ids: string[]): Promise<Map<string, RegistryEntry>> {
   const result = new Map<string, RegistryEntry>();
-  if (ids.length === 0) return result;
+  if (ids.length === 0 || !currentBackendCapabilities().assetRegistry) return result;
   const supabase = createClient();
   for (let i = 0; i < ids.length; i += ID_CHUNK) {
     const chunk = ids.slice(i, i + ID_CHUNK);
@@ -118,6 +120,7 @@ export async function getRegistryEntries(ids: string[]): Promise<Map<string, Reg
 
 /** Every registry row of one medium, newest first (paged past PostgREST's row cap). */
 export async function listRegistryEntries(media: AssetMedia): Promise<RegistryEntry[]> {
+  if (!currentBackendCapabilities().assetRegistry) return [];
   const supabase = createClient();
   const entries: RegistryEntry[] = [];
   for (let from = 0; ; from += PAGE) {

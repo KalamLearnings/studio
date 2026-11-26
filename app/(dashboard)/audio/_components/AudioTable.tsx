@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { AUDIO_CATEGORIES, type AudioAsset } from "@/lib/types/audio";
 import { AssetStatusBadge } from "@/components/assets/AssetStatusBadge";
+import { useBackendCapabilities } from "@/lib/backend/useBackendCapabilities";
 
 interface AudioTableProps {
   audioAssets: AudioAsset[];
@@ -64,6 +65,8 @@ const AudioRow = React.memo(function AudioRow({
   onRestore: (audio: AudioAsset) => void;
   onCopyUrl: (url: string) => void;
 }) {
+  // Without the asset registry (PROD) a clip has no status to change.
+  const { assetRegistry } = useBackendCapabilities();
   return (
     <tr className="border-b hover:bg-muted/50">
       <td className="p-3">
@@ -162,7 +165,7 @@ const AudioRow = React.memo(function AudioRow({
             ) : (
               <DropdownMenuItem
                 className="text-destructive"
-                disabled={audio.status === "superseded"}
+                disabled={audio.status === "superseded" || !assetRegistry}
                 onClick={() => onRetire(audio)}
               >
                 <Trash2 className="mr-2 h-4 w-4" />

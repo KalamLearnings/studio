@@ -2,11 +2,14 @@
  * Audio Service Layer
  *
  * The audio library. Reads come from the `audio_assets` catalogue joined with
- * the `assets` registry (status, label). Every write goes through the backend
- * (`assets` function, CM-B5): uploads, replaces, status changes and edits of
- * the display name, category, tags and metadata. Studio never writes library
- * files, `audio_assets` or `assets` rows itself, and never deletes a file
- * (D9) (CM-S4).
+ * the `assets` registry (status, label). Where the backend has the asset
+ * registry (`assetRegistry`, DEV), every write goes through it (`assets`
+ * function, CM-B5): uploads, replaces, status changes and edits of the
+ * display name, category, tags and metadata, and Studio never writes library
+ * files, `audio_assets` or `assets` rows itself (CM-S4). Where it does not
+ * (PROD), uploads, edits and replaces are written directly
+ * (`lib/services/legacyLibrary.ts`) and status changes are not available.
+ * Studio never deletes a file (D9).
  */
 
 import {
@@ -17,6 +20,14 @@ import {
 import type { AudioAsset, AudioCategory, AudioUploadData } from '@/lib/types/audio';
 import { SUPPORTED_AUDIO_TYPES, MAX_AUDIO_FILE_SIZE } from '@/lib/types/audio';
 import type { AssetProvenance, PersonStatus, StatusFilter } from '@/lib/types/assetRegistry';
+import { currentBackendCapabilities } from '@/lib/backend/useBackendCapabilities';
+import {
+  insertLegacyAudio,
+  notOnThisBackend,
+  replaceLegacyAudio,
+  updateLegacyAudio,
+  type AudioAssetRow,
+} from '@/lib/services/legacyLibrary';
 import {
   replaceRegistryAsset,
   setRegistryAssetStatus,
@@ -129,21 +140,6 @@ export interface AudioFilters {
   tags?: string[];
   /** Registry status (quarantined, orphan, ...) or `unregistered`. */
   status?: StatusFilter;
-}
-
-interface AudioAssetRow {
-  id: string;
-  name: string;
-  display_name: string;
-  storage_path: string;
-  category: AudioCategory;
-  tags: string[];
-  duration_ms: number | null;
-  file_size: number | null;
-  mime_type: string;
-  metadata: Record<string, unknown> | null;
-  created_at: string;
-  updated_at: string;
 }
 
 /**
@@ -307,6 +303,11 @@ export async function uploadAudioAsset(data: AudioUploadData): Promise<AudioAsse
 
   validateAudioFile(file);
 
+  if (!currentBackendCapabilities().assetRegistry) {
+    const row = await insertLegacyAudio({ file, displayName, category, tags, metadata: metadata || {} });
+    return (await withRegistry([row]))[0];
+  }
+
   const provenance = ttsProvenance(metadata);
   const result = await uploadLibraryAsset({
     file,
@@ -335,6 +336,9 @@ export async function updateAudioAsset(
   id: string,
   updates: Partial<Pick<AudioAsset, 'displayName' | 'category' | 'tags' | 'metadata'>>
 ): Promise<AudioAsset> {
+  if (!currentBackendCapabilities().assetRegistry) {
+    return (await withRegistry([await updateLegacyAudio(id, updates)]))[0];
+  }
   await updateRegistryAssetLibrary(id, {
     ...(updates.displayName !== undefined ? { displayName: updates.displayName } : {}),
     ...(updates.category !== undefined ? { category: updates.category } : {}),
@@ -348,7 +352,9 @@ export async function updateAudioAsset(
 
 /**
  * Replaces the file of a library clip ("Replace with File", "Regenerate from
- * Text") through the backend (`POST /assets/:assetId/replace`). The new file
+ * Text"). Without the registry (PROD) the file is overwritten in place
+ * (`replaceLegacyAudio`). Otherwise through the backend
+ * (`POST /assets/:assetId/replace`). The new file
  * gets a new id and its own library row; the old clip becomes `superseded`
  * and stays stored. Every activity that used the old clip now uses the new
  * one (the backend repoints them in the same transaction). Returns the new
@@ -359,6 +365,11 @@ export async function replaceAudioAsset(
   data: Omit<AudioUploadData, 'file'> & { file: File },
 ): Promise<{ audio: AudioAsset; repointedActivities: number }> {
   validateAudioFile(data.file);
+  if (!currentBackendCapabilities().assetRegistry) {
+    // In place: the same id and path, so no activity needs repointing.
+    const row = await replaceLegacyAudio(id, data);
+    return { audio: (await withRegistry([row]))[0], repointedActivities: 0 };
+  }
   const provenance = ttsProvenance(data.metadata);
   const result = await replaceRegistryAsset(id, {
     file: data.file,
@@ -379,6 +390,7 @@ export async function replaceAudioAsset(
  * it is already used. Returns the clip with its new status.
  */
 export async function setAudioStatus(id: string, status: PersonStatus): Promise<AudioAsset> {
+  if (!currentBackendCapabilities().assetRegistry) throw notOnThisBackend('Retiring or restoring audio');
   await setRegistryAssetStatus(id, status);
   const asset = await getAudioAsset(id);
   if (!asset) throw new Error('The status was changed but the library row could not be read');

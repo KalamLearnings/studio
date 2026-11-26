@@ -21,7 +21,8 @@
  *
  * RELEASE CHECKLIST: when backend `dev` is released to production (the
  * content-model release), set `prod` to `CONTENT_MODEL` below, then delete
- * this file, `lib/backend/legacyShapes.ts`, `lib/backend/useBackendCapabilities.tsx`
+ * this file, `lib/backend/legacyShapes.ts`, `lib/services/legacyLibrary.ts`,
+ * `lib/backend/useBackendCapabilities.tsx`
  * and their call sites (search for `BackendCapabilities`). The release must
  * also run the staged data migration (ACTIVITY_CONFIG_MIGRATION_PLAN.md).
  */
@@ -58,6 +59,15 @@ export interface BackendCapabilities {
   letterMadd: boolean;
   /** A picked `contrast` on a distractor reference (CM-S3, R10). Off: not offered and not sent. */
   distractorContrast: boolean;
+  /**
+   * The asset registry (CM-B5): the `assets` table and the `assets` edge
+   * function that library uploads, edits, replaces, status changes, labels
+   * and letter-sound flags go through (CM-S4). Off (PROD has neither): Studio
+   * writes the library itself as before CM-S4 (`lib/services/legacyLibrary.ts`:
+   * a storage upload plus an `audio_assets` row; images are storage files);
+   * labels, status changes, flags and image edits are not available.
+   */
+  assetRegistry: boolean;
 }
 
 /** Backend `main` (PROD today): only the shapes the v1 app reads. */
@@ -68,6 +78,7 @@ export const LEGACY: Readonly<BackendCapabilities> = Object.freeze({
   answerSetRefs: false,
   letterMadd: false,
   distractorContrast: false,
+  assetRegistry: false,
 });
 
 /** Backend `dev`: the content model. */
@@ -78,6 +89,7 @@ export const CONTENT_MODEL: Readonly<BackendCapabilities> = Object.freeze({
   answerSetRefs: true,
   letterMadd: true,
   distractorContrast: true,
+  assetRegistry: true,
 });
 
 /**

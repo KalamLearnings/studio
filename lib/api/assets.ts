@@ -6,9 +6,17 @@
  * the backend measures the file, names its path, stores it and writes the
  * `assets` row (and, for audio, the `audio_assets` catalogue row under the
  * same id). Studio never names a path or writes these tables itself.
+ *
+ * The PRODUCTION backend has no `assets` function (`assetRegistry` off in
+ * `lib/backend/capabilities.ts`): uploads, edits and replaces fall back in the
+ * library services; the routes with no fallback (registry read, label, status,
+ * letter-sound flags) answer "nothing" for reads and refuse writes here
+ * instead of failing with a network error.
  */
 
 import { ApiError, fetchWithAuth } from './client';
+import { currentBackendCapabilities } from '@/lib/backend/useBackendCapabilities';
+import { notOnThisBackend } from '@/lib/services/legacyLibrary';
 import type { AudioCategory } from '@/lib/types/audio';
 import type { AssetCategory } from '@/lib/types/assets';
 import type { LetterFlagInput, LetterSoundFlag } from '@/lib/review/normalise/letters';
@@ -68,6 +76,7 @@ export async function uploadLibraryAsset(input: LibraryUploadInput): Promise<Lib
 
 /** `GET /assets/:assetId`; null when the file has no registry row. */
 export async function getRegistryAsset(assetId: string): Promise<RegistryAsset | null> {
+  if (!currentBackendCapabilities().assetRegistry) return null;
   try {
     return await fetchWithAuth<RegistryAsset>(`/assets/${encodeURIComponent(assetId)}`);
   } catch (err) {
@@ -84,6 +93,7 @@ export async function labelRegistryAsset(
   assetId: string,
   label: AssetLabel,
 ): Promise<RegistryAsset> {
+  if (!currentBackendCapabilities().assetRegistry) throw notOnThisBackend('Labelling a file');
   return fetchWithAuth<RegistryAsset>(`/assets/${encodeURIComponent(assetId)}/label`, {
     method: 'PUT',
     body: JSON.stringify(label),
@@ -189,12 +199,14 @@ export async function updateRegistryAssetLibrary(
 
 /** `GET /assets/letter-sounds/review-flags`: the open flags, newest first, each with its file. */
 export async function listLetterSoundFlags(): Promise<LetterSoundFlag[]> {
+  if (!currentBackendCapabilities().assetRegistry) return [];
   const res = await fetchWithAuth<{ items: LetterSoundFlag[] }>('/assets/letter-sounds/review-flags');
   return res.items ?? [];
 }
 
 /** `PUT /assets/:assetId/review-flag`: opens or replaces the flag; `other` needs a note. */
 export async function flagLetterSound(assetId: string, input: LetterFlagInput): Promise<LetterSoundFlag> {
+  if (!currentBackendCapabilities().assetRegistry) throw notOnThisBackend('Flagging a letter sound');
   return fetchWithAuth<LetterSoundFlag>(`/assets/${encodeURIComponent(assetId)}/review-flag`, {
     method: 'PUT',
     body: JSON.stringify(input),
@@ -203,5 +215,6 @@ export async function flagLetterSound(assetId: string, input: LetterFlagInput): 
 
 /** `DELETE /assets/:assetId/review-flag`: clears the open flag (404 when it has none). */
 export async function clearLetterSoundFlag(assetId: string): Promise<LetterSoundFlag> {
+  if (!currentBackendCapabilities().assetRegistry) throw notOnThisBackend('Clearing a letter-sound flag');
   return fetchWithAuth<LetterSoundFlag>(`/assets/${encodeURIComponent(assetId)}/review-flag`, { method: 'DELETE' });
 }

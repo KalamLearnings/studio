@@ -7,6 +7,11 @@
  * display name, category and tags go through the backend (`assets`
  * function, CM-B5), which names paths and writes the registry. Studio never
  * writes, moves or deletes image files or registry rows itself (D8, D9; CM-S4).
+ *
+ * Where the backend has no registry (`assetRegistry` off, PROD), an upload
+ * stores the file under `assets/<category>/` itself (`legacyLibrary.ts`), and
+ * edits, replaces and status changes are not available (every image is
+ * unregistered there, so the screens disable them).
  */
 
 import { createClient } from '@/lib/supabase/client';
@@ -14,6 +19,8 @@ import type { Asset, AssetCategory, AssetUploadData } from '@/lib/types/assets';
 import { ASSET_CATEGORIES } from '@/lib/types/assets';
 import type { PersonStatus, RegistryAsset, StatusFilter } from '@/lib/types/assetRegistry';
 import { compressImage } from '@/lib/utils/imageUpload';
+import { currentBackendCapabilities } from '@/lib/backend/useBackendCapabilities';
+import { notOnThisBackend, uploadLegacyImage } from '@/lib/services/legacyLibrary';
 import {
   replaceRegistryAsset,
   setRegistryAssetStatus,
@@ -228,6 +235,24 @@ function convertFilesToAssets(
 export async function uploadAsset(data: AssetUploadData): Promise<Asset> {
   const { displayName, category, file, tags } = data;
   const compressedFile = await compressImage(file);
+  if (!currentBackendCapabilities().assetRegistry) {
+    const stored = await uploadLegacyImage(compressedFile, displayName, category);
+    const now = new Date().toISOString();
+    return {
+      id: stored.path,
+      registryId: null,
+      name: stored.name,
+      displayName,
+      url: stored.publicUrl,
+      category,
+      status: null,
+      label: null,
+      tags,
+      createdAt: now,
+      updatedAt: now,
+      fileSize: compressedFile.size,
+    };
+  }
   const result = await uploadLibraryAsset({ file: compressedFile, displayName, category, tags });
   return assetFromRegistry(result.asset);
 }
@@ -252,6 +277,7 @@ export async function updateAsset(
   registryId: string,
   data: AssetEditData,
 ): Promise<{ asset: Asset; repointedActivities: number }> {
+  if (!currentBackendCapabilities().assetRegistry) throw notOnThisBackend('Editing or replacing an image');
   const { displayName, category, tags, file } = data;
   if (file) {
     const compressedFile = await compressImage(file);
@@ -273,6 +299,7 @@ export async function updateAsset(
 
 /** Retires an image or makes it active again (`PUT /assets/:assetId/status`); nothing is deleted. */
 export async function setAssetStatus(registryId: string, status: PersonStatus): Promise<RegistryAsset> {
+  if (!currentBackendCapabilities().assetRegistry) throw notOnThisBackend('Retiring or restoring an image');
   return setRegistryAssetStatus(registryId, status);
 }
 

@@ -344,10 +344,10 @@ export function BreakActivityForm({
       {variant === "match_two" && (
         <>
           <p className="text-xs text-muted-foreground">
-            Two copies of the match are on screen. Everything else is different. Each one can be a letter, a word, an image, or a sound.
+            Choose the correct answer once and the app shows it twice. Every different item is a wrong answer. Each item can be a letter, a word, an image, or a sound.
           </p>
           <BreakContentItemField
-            label="The two that match"
+            label="Correct answer (shown twice)"
             item={matchItem}
             onChange={(item) => updateConfig({ matchItem: item })}
           />

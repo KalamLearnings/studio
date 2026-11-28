@@ -15,6 +15,8 @@ import {
   createAvailability,
   updateAvailability,
   deleteAvailability,
+  listArcadeCatalogue,
+  updateArcadeCatalogue,
 } from '@/lib/api/games';
 import type {
   Game,
@@ -22,6 +24,7 @@ import type {
   UpdateGameRequest,
   CreateAvailabilityRequest,
   UpdateAvailabilityRequest,
+  UpdateArcadeCatalogueRequest,
 } from '@/lib/api/games';
 import { toast } from 'sonner';
 
@@ -70,6 +73,7 @@ export function useUpdateGame() {
     onSuccess: (updatedGame) => {
       queryClient.setQueryData<Game>(['game', updatedGame.id], updatedGame);
       queryClient.invalidateQueries({ queryKey: ['games'] });
+      queryClient.invalidateQueries({ queryKey: ['arcade-catalogue'] });
       toast.success('Game updated successfully');
     },
     onError: (error: Error) => {
@@ -116,6 +120,7 @@ export function useCreateGameAvailability() {
     onSuccess: (_, { gameId }) => {
       queryClient.invalidateQueries({ queryKey: ['game-availability', gameId] });
       queryClient.invalidateQueries({ queryKey: ['game', gameId] });
+      queryClient.invalidateQueries({ queryKey: ['arcade-catalogue'] });
       toast.success('Availability rule created');
     },
     onError: (error: Error) => {
@@ -140,6 +145,7 @@ export function useUpdateGameAvailability() {
     onSuccess: (_, { gameId }) => {
       queryClient.invalidateQueries({ queryKey: ['game-availability', gameId] });
       queryClient.invalidateQueries({ queryKey: ['game', gameId] });
+      queryClient.invalidateQueries({ queryKey: ['arcade-catalogue'] });
       toast.success('Availability rule updated');
     },
     onError: (error: Error) => {
@@ -157,10 +163,42 @@ export function useDeleteGameAvailability() {
     onSuccess: (_, { gameId }) => {
       queryClient.invalidateQueries({ queryKey: ['game-availability', gameId] });
       queryClient.invalidateQueries({ queryKey: ['game', gameId] });
+      queryClient.invalidateQueries({ queryKey: ['arcade-catalogue'] });
       toast.success('Availability rule deleted');
     },
     onError: (error: Error) => {
       toast.error(error.message || 'Failed to delete availability rule');
+    },
+  });
+}
+
+// ============================================================================
+// ARCADE CATALOGUE HOOKS (GM-548)
+// ============================================================================
+
+export function useArcadeCatalogue(enabled: boolean) {
+  return useQuery({
+    queryKey: ['arcade-catalogue'],
+    queryFn: listArcadeCatalogue,
+    enabled,
+    staleTime: 60 * 1000,
+  });
+}
+
+export function useUpdateArcadeCatalogue() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ gameId, data }: { gameId: string; data: UpdateArcadeCatalogueRequest }) =>
+      updateArcadeCatalogue(gameId, data),
+    onSuccess: (entry) => {
+      queryClient.invalidateQueries({ queryKey: ['arcade-catalogue'] });
+      queryClient.invalidateQueries({ queryKey: ['games'] });
+      queryClient.invalidateQueries({ queryKey: ['game', entry.game_id] });
+      toast.success(`${entry.title} saved`);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || 'Failed to save the game');
     },
   });
 }

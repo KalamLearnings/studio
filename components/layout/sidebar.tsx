@@ -11,6 +11,7 @@ import {
   Type,
   BookMarked,
   Gamepad2,
+  Joystick,
   Ticket,
   ShoppingBag,
   Users,
@@ -39,6 +40,8 @@ const navItems: NavItem[] = [
   { title: "Review", href: "/review", icon: ClipboardCheck },
   { title: "Books", href: "/books", icon: BookMarked },
   { title: "Games", href: "/games", icon: Gamepad2 },
+  // Prices, unlocks and star thresholds of the arcade games (GM-548).
+  { title: "Arcade", href: "/arcade", icon: Joystick },
   { title: "Promos", href: "/promo-codes", icon: Ticket },
   { title: "Shop", href: "/shop-items", icon: ShoppingBag },
   { title: "Team", href: "/team", icon: Users },

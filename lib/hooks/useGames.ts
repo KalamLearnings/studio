@@ -176,11 +176,10 @@ export function useDeleteGameAvailability() {
 // ARCADE CATALOGUE HOOKS (GM-548)
 // ============================================================================
 
-export function useArcadeCatalogue(enabled: boolean) {
+export function useArcadeCatalogue() {
   return useQuery({
     queryKey: ['arcade-catalogue'],
     queryFn: listArcadeCatalogue,
-    enabled,
     staleTime: 60 * 1000,
   });
 }

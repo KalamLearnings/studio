@@ -10,12 +10,13 @@
 import * as React from "react";
 import { Joystick, Loader2 } from "lucide-react";
 import { useArcadeCatalogue } from "@/lib/hooks/useGames";
-import { useBackendCapabilities } from "@/lib/backend/useBackendCapabilities";
+import { GamesApiError } from "@/lib/api/games";
 import { ArcadeGameCard } from "./_components/ArcadeGameCard";
 
 export default function ArcadeCataloguePage() {
-  const { arcadeCatalogue } = useBackendCapabilities();
-  const { data: entries, isLoading, error } = useArcadeCatalogue(arcadeCatalogue);
+  const { data: entries, isLoading, error } = useArcadeCatalogue();
+  // A backend without the catalogue routes answers 404 for the list.
+  const missing = error instanceof GamesApiError && error.status === 404;
 
   return (
     <div className="space-y-6">
@@ -27,32 +28,31 @@ export default function ArcadeCataloguePage() {
         </p>
       </div>
 
-      {!arcadeCatalogue && (
-        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed p-12 text-center">
-          <Joystick className="h-12 w-12 text-muted-foreground/50" />
-          <h3 className="mt-4 text-lg font-medium">Not on this environment yet</h3>
-          <p className="mt-2 max-w-md text-sm text-muted-foreground">
-            This environment&apos;s backend has no arcade catalogue. It arrives with the backend
-            release that stores star thresholds; until then prices and unlock rules are edited on
-            the Games page.
-          </p>
-        </div>
-      )}
-
-      {arcadeCatalogue && isLoading && (
+      {isLoading && (
         <div className="flex items-center justify-center py-12">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>
       )}
 
-      {arcadeCatalogue && error && (
+      {missing && (
+        <div className="flex flex-col items-center justify-center rounded-lg border border-destructive/50 p-12 text-center">
+          <Joystick className="h-12 w-12 text-muted-foreground/50" />
+          <h3 className="mt-4 text-lg font-medium">The backend does not have the arcade catalogue yet</h3>
+          <p className="mt-2 max-w-md text-sm text-muted-foreground">
+            This environment&apos;s backend has no arcade catalogue routes. Prices and unlock rules
+            can still be edited on the Games page.
+          </p>
+        </div>
+      )}
+
+      {error && !missing && (
         <div className="flex flex-col items-center justify-center rounded-lg border border-destructive/50 p-12 text-center">
           <p className="text-destructive">Failed to load the arcade catalogue</p>
           <p className="mt-2 text-sm text-muted-foreground">{(error as Error).message}</p>
         </div>
       )}
 
-      {arcadeCatalogue && entries && (
+      {entries && (
         <div className="space-y-4">
           {entries.map((entry) => (
             <ArcadeGameCard key={entry.game_id} entry={entry} />

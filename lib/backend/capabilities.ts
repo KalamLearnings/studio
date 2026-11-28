@@ -68,14 +68,6 @@ export interface BackendCapabilities {
    * labels, status changes, flags and image edits are not available.
    */
   assetRegistry: boolean;
-  /**
-   * The arcade catalogue routes (GM-548, ADR 0130 P3): `GET
-   * /games/admin/catalogue` and `PUT /games/admin/:gameId/catalogue`, with the
-   * star thresholds stored per game and age tier. Off (PROD has neither the
-   * routes nor `game_star_thresholds`): the Arcade page says so and edits
-   * nothing; the Games pages work as before.
-   */
-  arcadeCatalogue: boolean;
 }
 
 /** Backend `main` (PROD today): only the shapes the v1 app reads. */
@@ -87,7 +79,6 @@ export const LEGACY: Readonly<BackendCapabilities> = Object.freeze({
   letterMadd: false,
   distractorContrast: false,
   assetRegistry: false,
-  arcadeCatalogue: false,
 });
 
 /** Backend `dev`: the content model. */
@@ -99,7 +90,6 @@ export const CONTENT_MODEL: Readonly<BackendCapabilities> = Object.freeze({
   letterMadd: true,
   distractorContrast: true,
   assetRegistry: true,
-  arcadeCatalogue: true,
 });
 
 /**

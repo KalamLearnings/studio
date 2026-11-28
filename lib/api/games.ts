@@ -49,8 +49,7 @@ export interface Game {
 }
 
 // ============================================================================
-// ARCADE CATALOGUE (ADR 0130 P3, GM-548; backend dev only, see
-// lib/backend/capabilities.ts `arcadeCatalogue`)
+// ARCADE CATALOGUE (ADR 0130 P3, GM-548)
 // ============================================================================
 
 export type AgeTier = 'little' | 'middle' | 'big';
@@ -144,6 +143,14 @@ export interface UpdateAvailabilityRequest {
 // HELPERS
 // ============================================================================
 
+/** A failed call, with the HTTP status so a screen can say what went wrong. */
+export class GamesApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'GamesApiError';
+  }
+}
+
 async function fetchWithAuth<T>(
   path: string,
   options: RequestInit = {}
@@ -165,7 +172,7 @@ async function fetchWithAuth<T>(
   if (!res.ok) {
     // The backend answers `{ error: { code, message } }` (_shared/response.ts).
     const body = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(body.error?.message || body.message || `HTTP ${res.status}`);
+    throw new GamesApiError(body.error?.message || body.message || `HTTP ${res.status}`, res.status);
   }
 
   const json = await res.json();

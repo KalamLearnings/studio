@@ -110,7 +110,8 @@ Other extension points:
   its inverse route. To make another kind bulk-safe, set `bulkSafe` in its normaliser and give `useBulkApprove` its spec.
 - **Blend pane (CW-6).** It reuses the old page's parts: `lenses/blend/ReviewFormPanel` and `SplitReviewControls` (moved
   from `app/(dashboard)/review/blend/_components`) and the builder's `FormAudioPanel`, `TakeRow`, `TakeRejectForm`,
-  `GenerateAudioControls`, `WaveformMarkEditor`. The pane drives them through optional `handleRef`s (approve, reject,
+  `GenerateAudioControls`, and the owner-generic `components/audio/takes/WaveformMarkEditor` (boundaries mode) and
+  `PlayTakeButton` (GM-730 moved them there for film lines). The pane drives them through optional `handleRef`s (approve, reject,
   pick a reason, play), so the builder and the old page work unchanged. Generate, marks and the AI check are not
   decisions; they call `useBlendAudioActions` and `useBlendAiCheck` as before.
 - **Letter sounds (CW-11).** A file with no flag is `listen` and never waits; a flagged one is `todo` ("To decide"),

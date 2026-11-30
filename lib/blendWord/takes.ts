@@ -9,6 +9,9 @@
  */
 
 import type { BlendEnding } from "./config";
+import { STATUS_LABELS, STATUS_TONES, takeErrorText as ownerTakeErrorText, type ChipTone, type TakeStatus } from "@/lib/audio/takes";
+
+export { STATUS_LABELS, STATUS_TONES, type ChipTone, type TakeStatus } from "@/lib/audio/takes";
 
 // ---------------------------------------------------------------------------
 // Shapes (the backend's)
@@ -16,8 +19,6 @@ import type { BlendEnding } from "./config";
 
 export type TakeKind = "natural" | "stretched";
 export const TAKE_KINDS: readonly TakeKind[] = ["natural", "stretched"];
-
-export type TakeStatus = "pending" | "needs_review" | "ready" | "rejected" | "failed" | "not_voiceable";
 
 export type PhaseKind = "hold" | "madd" | "closure" | "short" | "release";
 
@@ -125,8 +126,6 @@ export const MAX_TAKE_ATTEMPTS = 5;
 // Status
 // ---------------------------------------------------------------------------
 
-export type ChipTone = "neutral" | "info" | "warning" | "success" | "danger";
-
 export interface StatusChip {
   kind: TakeKind;
   /** "Natural", "Stretched". */
@@ -141,45 +140,12 @@ export interface StatusChip {
 
 export const KIND_LABELS: Record<TakeKind, string> = { natural: "Natural", stretched: "Stretched" };
 
-export const STATUS_LABELS: Record<TakeStatus, string> = {
-  pending: "Pending",
-  needs_review: "Needs review",
-  ready: "Ready",
-  rejected: "Rejected",
-  failed: "Failed",
-  not_voiceable: "Not voiceable",
-};
-
-export const STATUS_TONES: Record<TakeStatus, ChipTone> = {
-  pending: "info",
-  needs_review: "warning",
-  ready: "success",
-  rejected: "neutral",
-  failed: "danger",
-  not_voiceable: "danger",
-};
-
-const KNOWN_ERRORS: { test: RegExp; text: string }[] = [
-  { test: /spend_disabled|SPEND_DISABLED/, text: "Audio generation was turned off." },
-  { test: /spend_budget_exceeded|SPEND_BUDGET_EXCEEDED|budget/i, text: "This month's audio budget was used up." },
-  { test: /alignment_text_mismatch/, text: "The voice said a different word." },
-  { test: /rate.?limit|429/i, text: "The voice service was busy." },
-];
-
 /**
  * A take's `error` in plain words. Reviewer rejections are stored as
  * `rejected (<reason>): <note>`; the reason gets its label.
  */
 export function takeErrorText(error: string | null | undefined): string | null {
-  const raw = error?.trim();
-  if (!raw) return null;
-  const rejected = /^rejected \(([a-z_]+)\)(?::\s*([\s\S]*))?$/.exec(raw);
-  if (rejected) {
-    const label = REJECT_REASON_LABELS[rejected[1] as TakeRejectReason] ?? rejected[1].replace(/_/g, " ");
-    return rejected[2] ? `Rejected: ${label}. ${rejected[2]}` : `Rejected: ${label}.`;
-  }
-  const known = KNOWN_ERRORS.find((k) => k.test.test(raw));
-  return known ? known.text : raw.charAt(0).toUpperCase() + raw.slice(1);
+  return ownerTakeErrorText(error, REJECT_REASON_LABELS);
 }
 
 /** The newest take of a kind that belongs to the current split (takes come newest first). */

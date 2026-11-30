@@ -15,6 +15,7 @@ import {
   isFilled,
   mcqOptionFromItem,
   mcqOptionItem,
+  typedWordCommit,
   pairSideFromItem,
   pairSideItem,
   promptKind,
@@ -212,5 +213,19 @@ describe("answerSetProblems (a mirror of the backend's save blocks, CM-P1)", () 
   it("asks interactive cards for a correct card only", () => {
     expect(answerSetProblems([word("بَاب"), word("بَاب")], "cards")).toHaveLength(1);
     expect(answerSetProblems([word("بَاب", true), word("دُب", true)], "cards")).toEqual([]);
+  });
+});
+
+describe("word picker typing (studio bug 2026-11-30)", () => {
+  it("a partial word stored per keystroke reads back as another kind, so the picker must hold it", () => {
+    const typed = { id: "o1", kind: "word" as const, word: { text: "ف" } };
+    expect(mcqOptionItem(mcqOptionFromItem(typed), "word").kind).toBe("letter");
+  });
+
+  it("commits typed text on close only when it changed; a picked word keeps its id", () => {
+    expect(typedWordCommit(undefined, "فيل")).toEqual({ text: "فيل" });
+    expect(typedWordCommit({ wordId: "w1", text: "فيل" }, "فيل")).toBeUndefined();
+    expect(typedWordCommit({ wordId: "w1", text: "فيل" }, "")).toEqual({ text: "" });
+    expect(typedWordCommit(undefined, "")).toBeUndefined();
   });
 });

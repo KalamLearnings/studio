@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { useLetters, getLetterDisplayChar } from "@/lib/hooks/useLetters";
 import type { EditorItem, EditorKind } from "@/lib/activityConfig/contentItems";
-import { emptied, isFilled, withKind } from "@/lib/activityConfig/contentItems";
+import { emptied, isFilled, typedWordCommit, withKind } from "@/lib/activityConfig/contentItems";
 import type { LetterReference, TopicContext } from "../types";
 import { ModeToggle } from "./ModeToggle";
 import { LetterSelector } from "./LetterSelector";
@@ -87,10 +87,18 @@ export function ContentItemGrid({
   const shown = (item: EditorItem): EditorItem =>
     isFilled(item) || item.kind === kind ? item : withKind(item, kind);
 
+  // The word picker's typed text, held here while it is open and committed on
+  // close (see typedWordCommit): a partial word stored per keystroke reads
+  // back as a letter or numeral and empties the search field.
+  const [wordDraft, setWordDraft] = React.useState("");
+
   const open = (index: number) => {
     const item = shown(items[index]);
     if (item.kind === "numeral") setEditingNumeral(index);
-    else setPicking({ index, kind: item.kind });
+    else {
+      if (item.kind === "word") setWordDraft(item.word?.text ?? "");
+      setPicking({ index, kind: item.kind });
+    }
   };
 
   const update = (index: number, patch: Partial<EditorItem>) => {
@@ -238,17 +246,28 @@ export function ContentItemGrid({
       )}
 
       {picking?.kind === "word" && pickingItem && (
-        <Dialog open onOpenChange={() => setPicking(null)}>
+        <Dialog
+          open
+          onOpenChange={() => {
+            const typed = typedWordCommit(pickingItem.word, wordDraft);
+            if (typed) update(picking.index, { word: typed });
+            setPicking(null);
+          }}
+        >
           <DialogContent className="max-w-lg">
             <DialogHeader>
               <DialogTitle>Select Word</DialogTitle>
             </DialogHeader>
             <WordSelector
-              value={pickingItem.word?.text ?? ""}
+              value={wordDraft}
               onChange={(text, word) => {
-                update(picking.index, { word: wordPayload(text, word) });
-                // a library pick closes the picker; typing keeps it open
-                if (word) setPicking(null);
+                // a library pick commits and closes; typing stays in the picker until it closes
+                if (word) {
+                  update(picking.index, { word: wordPayload(text, word) });
+                  setPicking(null);
+                } else {
+                  setWordDraft(text);
+                }
               }}
               placeholder="Type to search word library..."
             />

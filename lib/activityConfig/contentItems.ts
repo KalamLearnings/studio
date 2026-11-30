@@ -86,6 +86,21 @@ export function isFilled(item: EditorItem): boolean {
   }
 }
 
+/**
+ * What a word picker commits when it closes on typed text: the typed word,
+ * or undefined when the text is unchanged (a picked word keeps its id).
+ * The picker holds the typed text itself while it is open, because a
+ * partial word stored on each keystroke is read back as another kind
+ * (one letter "ف" reads as a letter, "3" as a numeral), which emptied the
+ * search field and broke the word search (studio bug 2026-11-30).
+ */
+export function typedWordCommit(
+  current: EditorItem["word"],
+  draft: string
+): EditorItem["word"] | undefined {
+  return draft === (current?.text ?? "") ? undefined : { text: draft };
+}
+
 /** The kind an answer grid shows: the one kind of its filled items, else `fallback`. */
 export function gridKindOf(items: readonly EditorItem[], fallback: EditorKind): EditorKind {
   const kinds = new Set(items.filter(isFilled).map((i) => i.kind));

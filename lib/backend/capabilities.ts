@@ -68,6 +68,13 @@ export interface BackendCapabilities {
    * labels, status changes, flags and image edits are not available.
    */
   assetRegistry: boolean;
+  /**
+   * Film lines (GM-729, GM-729b): the `audio` edge function's
+   * `/audio/film-lines` read and its take routes, and the manifest the app
+   * syncs with `npm run film:sync` (DEV only). Off: the film lines page says
+   * the backend has none yet and makes no request.
+   */
+  filmLineTakes: boolean;
 }
 
 /** Backend `main` (PROD today): only the shapes the v1 app reads. */
@@ -79,6 +86,7 @@ export const LEGACY: Readonly<BackendCapabilities> = Object.freeze({
   letterMadd: false,
   distractorContrast: false,
   assetRegistry: false,
+  filmLineTakes: false,
 });
 
 /** Backend `dev`: the content model. */
@@ -90,6 +98,7 @@ export const CONTENT_MODEL: Readonly<BackendCapabilities> = Object.freeze({
   letterMadd: true,
   distractorContrast: true,
   assetRegistry: true,
+  filmLineTakes: true,
 });
 
 /**

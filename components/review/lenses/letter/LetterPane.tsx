@@ -14,7 +14,7 @@ import Link from "next/link";
 import { Flag, FlagOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { PlayTakeButton, type PlayTakeHandle } from "@/components/builder/forms/blendWord/audio/PlayTakeButton";
+import { PlayTakeButton, type PlayTakeHandle } from "@/components/audio/takes/PlayTakeButton";
 import { useLetterCache } from "@/lib/hooks/useLetterSoundReview";
 import { canDecide, GATE_TEXT, KIND_META, shortAge } from "@/lib/review/inbox";
 import { clearLetterFlagSpec, flagLetterSpec } from "@/lib/review/actions/letters";

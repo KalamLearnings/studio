@@ -17,6 +17,7 @@ import {
   Settings,
   LogOut,
   ClipboardCheck,
+  Clapperboard,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,12 @@ interface NavItem {
   icon: React.ElementType;
 }
 
+/** The item whose href is the longest prefix of the path is the active one (`/review/audio` is Films, not Review). */
+function activeHref(pathname: string, items: readonly NavItem[]): string | null {
+  const hits = items.filter((i) => pathname === i.href || pathname.startsWith(`${i.href}/`));
+  return hits.sort((a, b) => b.href.length - a.href.length)[0]?.href ?? null;
+}
+
 const navItems: NavItem[] = [
   { title: "Curricula", href: "/curricula", icon: BookOpen },
   { title: "Assets", href: "/assets", icon: Image },
@@ -37,6 +44,8 @@ const navItems: NavItem[] = [
   // The four review pages live inside Review now. Their old routes keep
   // working until CW-12 removes them.
   { title: "Review", href: "/review", icon: ClipboardCheck },
+  // Film lines: the voices of the app's films (GM-730), the first owner of /review/audio.
+  { title: "Films", href: "/review/audio", icon: Clapperboard },
   { title: "Books", href: "/books", icon: BookMarked },
   { title: "Games", href: "/games", icon: Gamepad2 },
   { title: "Promos", href: "/promo-codes", icon: Ticket },
@@ -74,7 +83,7 @@ export function Sidebar({ onSignOut }: SidebarProps) {
       <div className="min-h-0 flex-1 py-3">
         <nav className="flex flex-col items-center gap-0.5 px-2">
           {navItems.map((item) => {
-            const isActive = pathname.startsWith(item.href);
+            const isActive = item.href === activeHref(pathname, navItems);
             const Icon = item.icon;
             const count = item.href === "/review" && reviewCount ? reviewCount : null;
 

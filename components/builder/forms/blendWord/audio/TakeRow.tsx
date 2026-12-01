@@ -15,10 +15,10 @@ import {
   type TakeReviewBody,
 } from "@/lib/blendWord/takes";
 import { VOICES } from "@/lib/constants/voices";
-import { StatusPill } from "./TakeStatusChips";
-import { PlayTakeButton, type PlayTakeHandle } from "./PlayTakeButton";
+import { StatusPill } from "@/components/audio/takes/StatusPill";
+import { PlayTakeButton, type PlayTakeHandle } from "@/components/audio/takes/PlayTakeButton";
 import { TakeRejectForm, type TakeRejectHandle } from "./TakeRejectForm";
-import { WaveformMarkEditor } from "./WaveformMarkEditor";
+import { WaveformMarkEditor } from "@/components/audio/takes/WaveformMarkEditor";
 
 type Result = { ok: boolean; message?: string; lines?: string[] };
 
@@ -162,7 +162,7 @@ export function TakeRow({ take, units, generationOff, onReview, onSaveMarks, han
           }}
         />
       )}
-      {marksOpen && actions.editMarks && <WaveformMarkEditor take={take} units={units} onSave={onSaveMarks} />}
+      {marksOpen && actions.editMarks && <WaveformMarkEditor mode="boundaries" take={take} units={units} onSave={onSaveMarks} />}
     </div>
   );
 }

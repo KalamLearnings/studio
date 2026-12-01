@@ -48,6 +48,52 @@ export interface Game {
   availability_rules: GameAvailability[];
 }
 
+// ============================================================================
+// ARCADE CATALOGUE (ADR 0130 P3, GM-548)
+// ============================================================================
+
+export type AgeTier = 'little' | 'middle' | 'big';
+
+/** Scores for one, two and three stars. */
+export type TierThresholds = [number, number, number];
+
+export type StarThresholds = Record<AgeTier, TierThresholds>;
+
+/** How a child gets the game, as the arcade decides it. */
+export type UnlockSummary =
+  | { kind: 'free' }
+  | { kind: 'store_always' }
+  | { kind: 'after_topic'; topic_id: string | null; topic_name: string | null }
+  | { kind: 'after_node'; topic_id: string | null; topic_name: string | null; node_id: string | null }
+  | { kind: 'not_sold' };
+
+export interface ArcadeCatalogueEntry {
+  game_id: string;
+  game_key: string;
+  title: string;
+  image_url: string | null;
+  sort_order: number;
+  price: number;
+  is_premium: boolean;
+  unlocked_by_default: boolean;
+  is_active: boolean;
+  unlock: UnlockSummary;
+  availability_rules: GameAvailability[];
+  /** The scoring spec has rules for the game, so the server scores its runs. */
+  scored: boolean;
+  /** Live thresholds; null when a tier has none (the game's runs are refused). */
+  star_thresholds: StarThresholds | null;
+  /** The scoring spec's proposed thresholds (the seed); null when not scored. */
+  default_star_thresholds: StarThresholds | null;
+}
+
+export interface UpdateArcadeCatalogueRequest {
+  price?: number;
+  unlocked_by_default?: boolean;
+  is_active?: boolean;
+  star_thresholds?: StarThresholds;
+}
+
 export interface CreateGameRequest {
   title: string;
   title_ar?: string;
@@ -97,6 +143,14 @@ export interface UpdateAvailabilityRequest {
 // HELPERS
 // ============================================================================
 
+/** A failed call, with the HTTP status so a screen can say what went wrong. */
+export class GamesApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'GamesApiError';
+  }
+}
+
 async function fetchWithAuth<T>(
   path: string,
   options: RequestInit = {}
@@ -116,8 +170,9 @@ async function fetchWithAuth<T>(
   });
 
   if (!res.ok) {
-    const error = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(error.message || `HTTP ${res.status}`);
+    // The backend answers `{ error: { code, message } }` (_shared/response.ts).
+    const body = await res.json().catch(() => ({ message: res.statusText }));
+    throw new GamesApiError(body.error?.message || body.message || `HTTP ${res.status}`, res.status);
   }
 
   const json = await res.json();
@@ -205,6 +260,20 @@ export async function updateGame(gameId: string, data: UpdateGameRequest): Promi
 
 export async function deleteGame(gameId: string): Promise<void> {
   return fetchWithAuth<void>(`/games/admin/${gameId}`, { method: 'DELETE' });
+}
+
+export async function listArcadeCatalogue(): Promise<ArcadeCatalogueEntry[]> {
+  return fetchWithAuth<ArcadeCatalogueEntry[]>('/games/admin/catalogue');
+}
+
+export async function updateArcadeCatalogue(
+  gameId: string,
+  data: UpdateArcadeCatalogueRequest
+): Promise<ArcadeCatalogueEntry> {
+  return fetchWithAuth<ArcadeCatalogueEntry>(`/games/admin/${gameId}/catalogue`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
 }
 
 // ============================================================================

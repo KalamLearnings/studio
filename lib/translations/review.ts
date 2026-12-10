@@ -9,6 +9,7 @@ import type {
   ApprovedTranslation,
   ReviewFilter,
   ReviewKind,
+  FeedbackOutcome,
   ReviewRegister,
   TranslationReviewItem,
   TranslationReviewPage,
@@ -29,12 +30,13 @@ export const REVIEW_REGISTERS: ReadonlyArray<{ value: ReviewRegister; label: str
 export const REVIEW_KINDS: ReadonlyArray<{ value: ReviewKind; label: string }> = [
   { value: 'app_string', label: 'App strings' },
   { value: 'instruction', label: 'Instructions' },
+  { value: 'feedback', label: 'Feedback' },
   { value: 'label', label: 'Labels' },
 ];
 
 /** Kinds a register has (instructions are always Child). */
 export function kindsFor(register: ReviewRegister): ReviewKind[] {
-  return register === 'child' ? ['app_string', 'instruction', 'label'] : ['app_string', 'label'];
+  return register === 'child' ? ['app_string', 'instruction', 'feedback', 'label'] : ['app_string', 'label'];
 }
 
 const LABEL_NAMES: Record<string, string> = {
@@ -48,6 +50,36 @@ const LABEL_NAMES: Record<string, string> = {
   achievement_description: 'Achievement description',
 };
 
+const OUTCOME_NAMES: Record<FeedbackOutcome, string> = {
+  correct: 'Correct',
+  partial: 'Partly correct',
+  wrong: 'Wrong',
+  custom: 'Custom rule',
+  other: 'Other',
+};
+
+/** The outcome a feedback line answers: Correct, Wrong, or Custom rule (with its id). */
+export function feedbackOutcomeLabel(item: TranslationReviewItem): string {
+  const place = item.feedback;
+  if (!place) return 'Feedback';
+  if (place.outcome === 'custom') return place.ruleId ? `Custom rule ${place.ruleId}` : OUTCOME_NAMES.custom;
+  // An outcome clip not named correct or wrong keeps its key so it can be told apart.
+  return place.outcome === 'other' ? place.slot : OUTCOME_NAMES[place.outcome];
+}
+
+/** The activity a feedback line belongs to: its type in words and a short id; null for other kinds. */
+export function feedbackActivityLabel(item: TranslationReviewItem): string | null {
+  const place = item.feedback;
+  if (!place) return null;
+  const type = place.activityType ? place.activityType.replace(/_/g, ' ') : 'activity';
+  return `${type} ${place.activityId.slice(0, 8)}`;
+}
+
+/** Whether the kind is spoken (its approved text gets a clip). */
+export function isVoiced(item: TranslationReviewItem): boolean {
+  return item.audioUrl !== null && (item.kind === 'instruction' || item.kind === 'feedback');
+}
+
 /** The heading of a row: the app string's key(s), or what the text is. */
 export function itemTitle(item: TranslationReviewItem): string {
   if (item.kind === 'app_string') {
@@ -55,6 +87,7 @@ export function itemTitle(item: TranslationReviewItem): string {
     return rest.length > 0 ? `${first} (+${rest.length} more)` : first ?? item.entityId.slice(0, 12);
   }
   if (item.kind === 'instruction') return 'Lesson instruction';
+  if (item.kind === 'feedback') return `Feedback: ${feedbackOutcomeLabel(item)}`;
   return LABEL_NAMES[item.entityType] ?? item.entityType;
 }
 

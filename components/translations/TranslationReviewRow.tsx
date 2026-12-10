@@ -19,6 +19,8 @@ import {
   canApprove,
   canEdit,
   editCategories,
+  feedbackActivityLabel,
+  isVoiced,
   itemTitle,
   pluralCategoriesOf,
   textDirection,
@@ -36,6 +38,7 @@ const STATUS_TEXT: Record<TranslationReviewItem["status"], string> = {
 const KIND_TEXT: Record<TranslationReviewItem["kind"], string> = {
   app_string: "App string",
   instruction: "Instruction",
+  feedback: "Feedback",
   label: "Label",
 };
 
@@ -155,6 +158,12 @@ export const TranslationReviewRow = React.forwardRef<TranslationReviewRowHandle,
         <Badge variant="outline" className="capitalize">
           {item.register}
         </Badge>
+        {item.feedback ? (
+          <Badge variant="outline" title={`Activity ${item.feedback.activityId}\nSlot ${item.feedback.slot}`}>
+            {feedbackActivityLabel(item)}
+          </Badge>
+        ) : null}
+        {isVoiced(item) ? <Badge className="bg-sky-600 hover:bg-sky-600">Voiced</Badge> : null}
         <Badge variant={item.status === "failed" ? "destructive" : item.status === "ready" ? "secondary" : "outline"}>
           {STATUS_TEXT[item.status]}
         </Badge>

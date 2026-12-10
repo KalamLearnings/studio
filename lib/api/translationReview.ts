@@ -7,7 +7,19 @@
 import { fetchWithAuth } from './client';
 
 export type ReviewRegister = 'child' | 'parent';
-export type ReviewKind = 'app_string' | 'instruction' | 'label';
+export type ReviewKind = 'app_string' | 'instruction' | 'feedback' | 'label';
+export type FeedbackOutcome = 'correct' | 'partial' | 'wrong' | 'custom' | 'other';
+
+/** Where a feedback line is spoken: its activity and the outcome it answers (I18N C-4). */
+export interface FeedbackPlace {
+  activityId: string;
+  activityType: string | null;
+  /** The outcome key (`onSuccess`) or `rules.<rule id>`. */
+  slot: string;
+  outcome: FeedbackOutcome;
+  /** The custom rule's id; null for an outcome clip. */
+  ruleId: string | null;
+}
 export type ReviewFilter = 'unreviewed' | 'failed' | 'recent' | 'all';
 export type ReviewItemStatus = 'ready' | 'pending' | 'failed' | 'stale';
 
@@ -43,6 +55,8 @@ export interface TranslationReviewItem {
   gates: ReviewGateReport | null;
   glossary: ReviewGlossaryTerm[];
   audioUrl: string | null;
+  /** Set on feedback lines only. */
+  feedback?: FeedbackPlace | null;
 }
 
 export interface TranslationReviewPage {

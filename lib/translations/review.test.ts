@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import type { ApprovedTranslation, TranslationReviewItem, TranslationReviewPage } from '@/lib/api/translationReview';
+import type { ApprovedTranslation, FeedbackOutcome, TranslationReviewItem, TranslationReviewPage } from '@/lib/api/translationReview';
 import {
   applyApproval,
   approveBody,
   canApprove,
   canEdit,
+  feedbackActivityLabel,
+  isVoiced,
+  kindsFor,
   itemTitle,
   keyAction,
   pluralCategoriesOf,
@@ -41,6 +44,27 @@ describe('translation review rules', () => {
     expect(itemTitle(item({ keys: ['a.b', 'c.d', 'e.f'] }))).toBe('a.b (+2 more)');
     expect(itemTitle(item({ kind: 'label', entityType: 'node_title', keys: [] }))).toBe('Lesson title');
     expect(itemTitle(item({ kind: 'instruction', entityType: 'activity_instruction', keys: [] }))).toBe('Lesson instruction');
+  });
+
+  it('shows which activity and outcome a feedback line belongs to, and that it is voiced', () => {
+    const line = (slot: string, outcome: FeedbackOutcome, ruleId: string | null = null) =>
+      item({
+        kind: 'feedback',
+        entityType: 'feedback_line',
+        entityId: `a3b4c5d6e7f8:${slot}`,
+        keys: [],
+        audioUrl: 'https://cdn.test/x.mp3',
+        feedback: { activityId: 'a3b4c5d6e7f8', activityType: 'multiple_choice_question', slot, outcome, ruleId },
+      });
+    expect(itemTitle(line('onSuccess', 'correct'))).toBe('Feedback: Correct');
+    expect(itemTitle(line('onFirstWrongAttempt', 'wrong'))).toBe('Feedback: Wrong');
+    expect(itemTitle(line('rules.r1', 'custom', 'r1'))).toBe('Feedback: Custom rule r1');
+    expect(feedbackActivityLabel(line('onSuccess', 'correct'))).toBe('multiple choice question a3b4c5d6');
+    expect(feedbackActivityLabel(item())).toBeNull();
+    expect(isVoiced(line('onSuccess', 'correct'))).toBe(true);
+    expect(isVoiced({ ...line('onSuccess', 'correct'), audioUrl: null })).toBe(false);
+    expect(kindsFor('child')).toContain('feedback');
+    expect(kindsFor('parent')).not.toContain('feedback');
   });
 
   it('approves only a translation of the current English; edits anything but a stale row', () => {

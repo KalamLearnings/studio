@@ -18,8 +18,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Keyboard, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { TranslationReports } from "@/components/translations/TranslationReports";
 import { TranslationReviewRow, type TranslationReviewRowHandle } from "@/components/translations/TranslationReviewRow";
 import { useBackendCapabilities } from "@/lib/backend/useBackendCapabilities";
+import { useTranslationReports } from "@/lib/hooks/useTranslationReports";
 import { useApproveTranslation, useReviewLocales, useTranslationReview } from "@/lib/hooks/useTranslationReview";
 import type { ReviewFilter, ReviewKind, ReviewRegister, TranslationReviewQuery } from "@/lib/api/translationReview";
 import {
@@ -66,6 +68,7 @@ function TranslationsReview() {
     : null;
   const list = useTranslationReview(capabilities.translationReview ? query : null);
   const approve = useApproveTranslation(query);
+  const reports = useTranslationReports(capabilities.translationReview);
   const items = React.useMemo(() => list.data?.items ?? [], [list.data]);
 
   const [selected, setSelected] = React.useState(0);
@@ -347,6 +350,13 @@ function TranslationsReview() {
           </Button>
         </div>
       ) : null}
+
+      <TranslationReports
+        locale={locale}
+        data={reports.data}
+        loading={reports.isLoading}
+        error={reports.error ? reviewErrorText(reports.error) : null}
+      />
     </div>
   );
 }

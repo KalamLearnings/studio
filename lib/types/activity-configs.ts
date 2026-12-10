@@ -166,7 +166,10 @@ export interface BreakTimeMiniGameConfig {
   matchColor?: BreakColorName;
   // Pattern completion. Last entry is the answer.
   patternColors?: BreakColorName[];
+  /** The repeated item in odd_one_out; the first of `groupItems` when those are set. */
   groupItem?: BreakContentItem;
+  /** Several different group items, each shown once (2 to 6). */
+  groupItems?: BreakContentItem[];
   oddItem?: BreakContentItem;
   matchItem?: BreakContentItem;
   distractors?: BreakContentItem[];

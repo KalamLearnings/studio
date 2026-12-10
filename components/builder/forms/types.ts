@@ -152,7 +152,10 @@ export interface BreakTimeMiniGameConfig extends ActivityConfig {
   matchShape?: ShapeType;
   matchColor?: BreakColorName;
   patternColors?: BreakColorName[];
+  /** The repeated item in odd_one_out; the first of `groupItems` when those are set. */
   groupItem?: BreakContentItem;
+  /** Several different group items, each shown once (2 to 6). */
+  groupItems?: BreakContentItem[];
   oddItem?: BreakContentItem;
   matchItem?: BreakContentItem;
   distractors?: BreakContentItem[];

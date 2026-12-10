@@ -218,6 +218,13 @@ export const BreakTimeMiniGameConfigSchema = z.object({
 
   groupItem: BreakContentItemSchema.optional()
     .describe('The repeated item in odd_one_out'),
+  groupItems: z.array(BreakContentItemSchema)
+    .min(2)
+    .max(6)
+    .optional()
+    .describe(
+      'Different items in odd_one_out, each shown once. groupCount equals the length and groupItem is the first, for older apps.',
+    ),
   oddItem: BreakContentItemSchema.optional()
     .describe('The one item that does not match the group'),
   matchItem: BreakContentItemSchema.optional()
@@ -243,7 +250,12 @@ export const BreakTimeMiniGameConfigSchema = z.object({
       case 'odd_one_out':
         return contentReady(data.groupItem) &&
           contentReady(data.oddItem) &&
-          contentKey(data.groupItem) !== contentKey(data.oddItem);
+          contentKey(data.groupItem) !== contentKey(data.oddItem) &&
+          (data.groupItems === undefined ||
+            (data.groupCount === data.groupItems.length &&
+              data.groupItems.every((item) =>
+                contentReady(item) && contentKey(item) !== contentKey(data.oddItem!)
+              )));
       case 'attribute_tap':
         return data.targetShape !== undefined || data.color !== undefined;
       case 'match_two':

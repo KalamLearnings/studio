@@ -21,6 +21,9 @@ import {
   newBreakContentItem,
   type BreakContentItem,
 } from "./BreakContentItemField";
+import { BreakContentItemList } from "./BreakContentItemList";
+import { oddOneOutGroup, oddOneOutGroupPatch } from "./oddOneOutGroup";
+import { BreakTimeMiniGameConfigSchema } from "@kalam/curriculum-schemas";
 
 const BREAK_TYPE_OPTIONS = [
   { value: "tracing_lines", label: "Tracing Lines", icon: "✏️" },
@@ -94,7 +97,7 @@ export function BreakActivityForm({
     }),
     []
   );
-  const groupItem = config?.groupItem ?? blanks.groupItem;
+  const groupItems = oddOneOutGroup(config, blanks.groupItem);
   const oddItem = config?.oddItem ?? blanks.oddItem;
   const matchItem = config?.matchItem ?? blanks.matchItem;
   const distractors = config?.distractors?.length ? config.distractors : blanks.distractors;
@@ -247,27 +250,37 @@ export function BreakActivityForm({
           <p className="text-xs text-muted-foreground">
             Find the different one and find the one that does not belong use this screen. Each item can be a letter, a word, an image, or a sound.
           </p>
-          <BreakContentItemField
-            label="The group"
-            item={groupItem}
-            onChange={(item) => updateConfig({ groupItem: item })}
+          <BreakContentItemList
+            items={groupItems}
+            onChange={(items) => updateConfig(oddOneOutGroupPatch(items))}
+            itemLabel={(index) => (groupItems.length > 1 ? `Group item ${index + 1}` : "The group")}
+            min={1}
+            max={6}
           />
           <BreakContentItemField
             label="The one that does not belong"
             item={oddItem}
             onChange={(item) => updateConfig({ oddItem: item })}
           />
-          <FormField
-            label="Size of the group"
-            hint="How many matching items sit beside the odd one"
-          >
-            <NumberInput
-              value={groupCount}
-              onChange={(value) => updateConfig({ groupCount: value })}
-              min={2}
-              max={6}
-            />
-          </FormField>
+          {groupItems.length === 1 ? (
+            <FormField
+              label="Size of the group"
+              hint="How many matching items sit beside the odd one"
+            >
+              <NumberInput
+                value={groupCount}
+                onChange={(value) => updateConfig({ groupCount: value })}
+                min={2}
+                max={6}
+              />
+            </FormField>
+          ) : (
+            !BreakTimeMiniGameConfigSchema.safeParse(config).success && (
+              <p className="text-sm text-destructive">
+                Fill in every item. No group item may be the same as the one that does not belong.
+              </p>
+            )
+          )}
         </>
       )}
 
@@ -351,29 +364,12 @@ export function BreakActivityForm({
             item={matchItem}
             onChange={(item) => updateConfig({ matchItem: item })}
           />
-          {distractors.map((distractor, index) => (
-            <BreakContentItemField
-              key={distractor.id}
-              label={`Different item ${index + 1}`}
-              item={distractor}
-              onChange={(item) => {
-                const next = distractors.slice();
-                next[index] = item;
-                updateConfig({ distractors: next });
-              }}
-            />
-          ))}
-          {distractors.length < 6 && (
-            <button
-              type="button"
-              className="text-sm text-muted-foreground underline"
-              onClick={() =>
-                updateConfig({ distractors: [...distractors, newBreakContentItem()] })
-              }
-            >
-              Add another different item
-            </button>
-          )}
+          <BreakContentItemList
+            items={distractors}
+            onChange={(items) => updateConfig({ distractors: items })}
+            itemLabel={(index) => `Different item ${index + 1}`}
+            max={6}
+          />
         </>
       )}
 

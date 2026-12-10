@@ -19,6 +19,7 @@ import {
   LogOut,
   ClipboardCheck,
   Clapperboard,
+  Languages,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -47,6 +48,8 @@ const navItems: NavItem[] = [
   { title: "Review", href: "/review", icon: ClipboardCheck },
   // Film lines: the voices of the app's films (GM-730), the first owner of /review/audio.
   { title: "Films", href: "/review/audio", icon: Clapperboard },
+  // The owner's translation review (I18N R-10).
+  { title: "Translations", href: "/review/translations", icon: Languages },
   { title: "Books", href: "/books", icon: BookMarked },
   { title: "Games", href: "/games", icon: Gamepad2 },
   // Prices, unlocks and star thresholds of the arcade games (GM-548).

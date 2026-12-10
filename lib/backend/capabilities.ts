@@ -75,6 +75,13 @@ export interface BackendCapabilities {
    * the backend has none yet and makes no request.
    */
   filmLineTakes: boolean;
+  /**
+   * The owner's Translations review (I18N R-10): the admin function's
+   * `/admin/localization/review` list and approve routes, and the
+   * `reviewed_at` / `reviewed_by` columns (backend `dev` only). Off: the
+   * Translations review page says the backend has none yet and makes no request.
+   */
+  translationReview: boolean;
 }
 
 /** Backend `main` (PROD today): only the shapes the v1 app reads. */
@@ -87,6 +94,7 @@ export const LEGACY: Readonly<BackendCapabilities> = Object.freeze({
   distractorContrast: false,
   assetRegistry: false,
   filmLineTakes: false,
+  translationReview: false,
 });
 
 /** Backend `dev`: the content model. */
@@ -99,6 +107,7 @@ export const CONTENT_MODEL: Readonly<BackendCapabilities> = Object.freeze({
   distractorContrast: true,
   assetRegistry: true,
   filmLineTakes: true,
+  translationReview: true,
 });
 
 /**

@@ -44,6 +44,7 @@ type SlotKey = keyof Pick<
   | "onSecondWrongAttempt"
   | "onThirdWrongAttempt"
   | "onCompletion"
+  | "onContinue"
 >;
 
 const SLOTS: { key: SlotKey; label: string; icon: string }[] = [
@@ -53,6 +54,7 @@ const SLOTS: { key: SlotKey; label: string; icon: string }[] = [
   { key: "onSecondWrongAttempt", label: "2nd Wrong Attempt", icon: "2️⃣" },
   { key: "onThirdWrongAttempt", label: "3rd Wrong Attempt", icon: "3️⃣" },
   { key: "onCompletion", label: "On Completion", icon: "🏁" },
+  { key: "onContinue", label: "On Continue", icon: "▶️" },
 ];
 
 const SLOT_META = (key: SlotKey) => SLOTS.find((s) => s.key === key)!;

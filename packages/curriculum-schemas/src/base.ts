@@ -264,6 +264,10 @@ export const ConditionalAudioConfigSchema = z.object({
     .optional()
     .describe('Plays when activity ends (regardless of success)'),
 
+  onContinue: AudioResponseSchema
+    .optional()
+    .describe('Plays when the child presses Continue, then the lesson advances'),
+
   // ========== CUSTOM RULES (activity-specific scenarios) ==========
 
   rules: z.array(AudioRuleSchema)

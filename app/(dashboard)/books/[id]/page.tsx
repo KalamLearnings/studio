@@ -18,13 +18,16 @@ import {
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { CoverImageField } from "@/components/books-games/CoverImageField";
 import { PagesManager } from "@/components/books-games/PagesManager";
-import { ReaderSourceEditor } from "@/components/books-games/ReaderSourceEditor";
+import { ReaderTab } from "@/components/books-games/ReaderTab";
 import {
   AvailabilityManager,
   type NewAvailabilityInput,
 } from "@/components/books-games/AvailabilityManager";
 import { LetterSelector } from "@/components/builder/forms/shared/LetterSelector";
 import type { LetterReference } from "@/components/builder/forms/types";
+import { useReaderSource } from "@/lib/hooks/useReaderSource";
+import { bookPageCounts } from "@/lib/books/readerEditions";
+import { cn } from "@/lib/utils";
 import {
   useBook,
   useCreateBook,
@@ -75,6 +78,13 @@ export default function BookEditorPage() {
   const { data: book, isLoading } = useBook(isNew ? null : bookId);
   const { data: availability, isLoading: availabilityLoading } =
     useBookAvailability(isNew ? null : bookId);
+
+  const readerSource = useReaderSource(isNew ? null : bookId);
+  const pageCounts = bookPageCounts(book?.page_count, readerSource.data?.source?.content);
+  // A v2 book has its pages in the reader edition; the v1 pages tab then only
+  // matters if the book still has legacy pages.
+  const hasReader = pageCounts.reader !== null;
+  const legacyIsEmpty = pageCounts.legacy === 0;
 
   const createMutation = useCreateBook();
   const updateMutation = useUpdateBook();
@@ -202,7 +212,10 @@ export default function BookEditorPage() {
             </h1>
             {!isNew && (
               <p className="text-sm text-muted-foreground">
-                {book?.page_count ?? 0} pages
+                {hasReader
+                  ? `${pageCounts.reader} ${pageCounts.reader === 1 ? "page" : "pages"} (reader v2)`
+                  : `${pageCounts.legacy} ${pageCounts.legacy === 1 ? "page" : "pages"}`}
+                {hasReader && pageCounts.legacy > 0 && ` · ${pageCounts.legacy} legacy (v1)`}
               </p>
             )}
           </div>
@@ -220,11 +233,15 @@ export default function BookEditorPage() {
       <Tabs defaultValue="details">
         <TabsList>
           <TabsTrigger value="details">Details</TabsTrigger>
-          <TabsTrigger value="pages" disabled={isNew}>
-            Pages{!isNew && ` (${book?.page_count ?? 0})`}
-          </TabsTrigger>
           <TabsTrigger value="reader" disabled={isNew}>
-            Reader (v2)
+            Reader (v2){hasReader && ` · ${pageCounts.reader}`}
+          </TabsTrigger>
+          <TabsTrigger
+            value="pages"
+            disabled={isNew}
+            className={cn(hasReader && legacyIsEmpty && "text-muted-foreground/70")}
+          >
+            Legacy pages (v1){!isNew && ` · ${pageCounts.legacy}`}
           </TabsTrigger>
           <TabsTrigger value="availability" disabled={isNew}>
             Availability{!isNew && ` (${availability?.length ?? 0})`}
@@ -370,7 +387,7 @@ export default function BookEditorPage() {
 
         {/* READER SOURCE (v2, CM-S10) */}
         <TabsContent value="reader" className="pt-4">
-          {!isNew && <ReaderSourceEditor bookId={bookId} />}
+          {!isNew && <ReaderTab bookId={bookId} />}
         </TabsContent>
 
         {/* AVAILABILITY */}

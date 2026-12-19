@@ -13,22 +13,6 @@ export function isRtl(code: string): boolean {
   return RTL_CODES.has(code.split("-")[0]);
 }
 
-/** The backend operations the Languages view needs that do not exist yet. */
-export const READER_GAPS = {
-  list: {
-    endpoint: "GET /books/admin/:bookId/reader/editions",
-    why: "Per-language status, unit progress, failure reasons, translated text and narration clips are only in content_translations, which Studio cannot read.",
-  },
-  regenerateLocale: {
-    endpoint: "POST /books/admin/:bookId/reader/locales/:locale/regenerate",
-    why: "A ready language cannot be redone: saving the same source only requeues languages that are not ready or pending.",
-  },
-  regenerateUnit: {
-    endpoint: "POST /books/admin/:bookId/reader/locales/:locale/units/:unitId/regenerate",
-    why: "No route requeues a single text or narration unit. Body would be { text: boolean, audio: boolean }.",
-  },
-} as const;
-
 export type UnitKind = "title" | "page" | "alt" | "question" | "choice";
 
 export function unitKind(path: readonly string[]): UnitKind {
@@ -148,16 +132,39 @@ export interface RegeneratePlan {
   voiceCalls: number;
 }
 
-/** What regenerating `units` of `locale` calls: one translation per unit, one voice call per narrated unit. */
+/**
+ * What regenerating `units` of `locale` will ask of the worker, mirroring the
+ * backend's own plan: a narrated unit is always voiced again (narration follows
+ * its text); with text off only narrated units are queued and keep their
+ * translation; the source language is never translated.
+ */
 export function planRegenerate(
   locale: Pick<EditionLocale, "code">,
   units: ReadonlyArray<Pick<EditionUnit, "voiced">>,
   what: { text: boolean; audio: boolean } = { text: true, audio: true },
 ): RegeneratePlan {
+  const queued = what.text ? units : units.filter((u) => u.voiced);
   return {
     locales: 1,
-    translations: what.text && locale.code !== "en" ? units.length : 0,
-    voiceCalls: what.audio ? units.filter((u) => u.voiced).length : 0,
+    translations: what.text && locale.code !== "en" ? queued.length : 0,
+    voiceCalls: queued.filter((u) => u.voiced).length,
+  };
+}
+
+/** Units "retry failed" requeues: failed, stale, or retried and still waiting. */
+export function retryUnits(locale: EditionLocale): EditionUnit[] {
+  return locale.units.filter(
+    (u) => u.status === "failed" || u.status === "stale" || (u.status === "pending" && u.attempts > 0),
+  );
+}
+
+/** Estimated calls of a retry: finished text is kept, so only units without current text translate again. */
+export function planRetry(locale: EditionLocale): RegeneratePlan {
+  const units = retryUnits(locale);
+  return {
+    locales: 1,
+    translations: locale.code === "en" ? 0 : units.filter((u) => !u.text || u.status === "stale").length,
+    voiceCalls: units.filter((u) => u.voiced).length,
   };
 }
 
@@ -170,11 +177,6 @@ export function sumPlans(plans: readonly RegeneratePlan[]): RegeneratePlan {
     }),
     { locales: 0, translations: 0, voiceCalls: 0 },
   );
-}
-
-/** The units a "retry failed" on this language redoes: every unit that is not ready. */
-export function failedUnits(locale: EditionLocale): EditionUnit[] {
-  return locale.units.filter((u) => u.status === "failed" || u.status === "stale");
 }
 
 /** `3 translations and 3 voice calls`, `no calls`. */
@@ -200,7 +202,11 @@ export interface WordPiece {
 
 /** The rendered text split the way the narration cues count words (`\S+`). */
 export function wordPieces(rendered: string): WordPiece[] {
-  return Array.from(rendered.matchAll(/(\S+)(\s*)/g), (m, i) => ({ id: `w${i + 1}`, text: m[1], space: m[2] }));
+  return Array.from(rendered.matchAll(/(\S+)(\s*)/g), (m, i) => ({
+    id: `w${i + 1}`,
+    text: m[1],
+    space: m[2],
+  }));
 }
 
 /** The cue under `ms`, or null in a gap between words. */
@@ -215,7 +221,11 @@ export function activeWordId(cues: EditionUnit["cues"], ms: number): string | nu
 export function bookPageCounts(legacy: number | undefined, source: ReaderSourceContent | null | undefined) {
   const legacyPages = legacy ?? 0;
   const readerPages = source ? source.edition.pages.length : null;
-  return { legacy: legacyPages, reader: readerPages, shown: readerPages ?? legacyPages };
+  return {
+    legacy: legacyPages,
+    reader: readerPages,
+    shown: readerPages ?? legacyPages,
+  };
 }
 
 export function formatDuration(ms: number | null): string {

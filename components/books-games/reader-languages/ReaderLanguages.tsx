@@ -5,10 +5,9 @@
  * status, the translated text next to the English source, the narration of
  * each page (words highlighted as it plays) and the regenerate actions.
  *
- * What the backend offers today: "Retry failed" (saving the stored source
- * again requeues every language that is not ready). Everything else the view
- * needs is a documented gap (READER_GAPS): the editions list itself, and
- * regenerating a language or a single page.
+ * Regenerating a language, one page's text or narration, and retrying what
+ * failed all go through the backend's requeue routes behind a confirm dialog
+ * that states the credit they spend; the backend worker does the paid calls.
  */
 
 import * as React from "react";
@@ -17,9 +16,14 @@ import { toast } from "sonner";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ApiError } from "@/lib/api/client";
-import type { EditionLocale, EditionStatus, EditionUnit } from "@/lib/api/bookReader";
-import { useReaderEditions, useReaderSource, useRetryFailedReader } from "@/lib/hooks/useReaderSource";
+import type { EditionLocale, EditionStatus, EditionUnit, RegenerateResult, RegenerateWhat } from "@/lib/api/bookReader";
+import {
+  useReaderEditions,
+  useReaderSource,
+  useRegenerateReaderLocale,
+  useRegenerateReaderUnit,
+  useRetryFailedReaderLocale,
+} from "@/lib/hooks/useReaderSource";
 import {
   activeWordId,
   describePlan,
@@ -29,7 +33,8 @@ import {
   isRtl,
   localeProgress,
   planRegenerate,
-  READER_GAPS,
+  planRetry,
+  retryUnits,
   renderUnitText,
   sumPlans,
   wordPieces,
@@ -40,7 +45,6 @@ import type { ReaderSourceContent } from "@/lib/books/readerSource";
 import { resolveAudioUrl } from "@/lib/services/audioService";
 import { cn } from "@/lib/utils";
 import { ConfirmSpendDialog } from "./ConfirmSpendDialog";
-import { GapButton } from "./GapButton";
 import { useNarrationPlayer, type NarrationPlayer } from "./useNarrationPlayer";
 
 const STATUS_BADGE: Record<EditionStatus, { label: string; variant: BadgeProps["variant"] }> = {
@@ -57,13 +61,30 @@ function scriptClass(code: string): string {
   return isRtl(code) ? "font-naskh leading-loose" : "";
 }
 
+/** A requeue the person has asked for and not yet confirmed. */
+export type ReaderAction =
+  | { kind: "retry"; locales: EditionLocale[] }
+  | { kind: "locale"; locale: EditionLocale }
+  | {
+      kind: "unit";
+      locale: EditionLocale;
+      unit: EditionUnit;
+      label: string;
+      what: RegenerateWhat;
+    };
+
+type OnAction = (action: ReaderAction) => void;
+
 export function ReaderLanguages({ bookId }: { bookId: string }) {
   const source = useReaderSource(bookId);
   const editions = useReaderEditions(bookId);
   const player = useNarrationPlayer();
   const [selected, setSelected] = React.useState<string | null>(null);
-  const [confirmRetry, setConfirmRetry] = React.useState(false);
-  const retry = useRetryFailedReader(bookId);
+  const [action, setAction] = React.useState<ReaderAction | null>(null);
+  const retryLocale = useRetryFailedReaderLocale(bookId);
+  const regenLocale = useRegenerateReaderLocale(bookId);
+  const regenUnit = useRegenerateReaderUnit(bookId);
+  const busy = retryLocale.isPending || regenLocale.isPending || regenUnit.isPending;
 
   const sourceContent = source.data?.source?.content ?? null;
   const locales = editions.data?.locales ?? [];
@@ -86,27 +107,42 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
   }
 
   if (editions.isError) {
-    return (
-      <EditionsUnavailable
-        error={editions.error}
-        pages={sourceContent.edition.pages.length}
-        onRetryFailed={() => setConfirmRetry(true)}
-        retryDialog={
-          <RetryFailedDialog
-            open={confirmRetry}
-            onOpenChange={setConfirmRetry}
-            locales={[]}
-            pending={retry.isPending}
-            onConfirm={() => runRetry(retry, () => setConfirmRetry(false))}
-          />
-        }
-        onRefresh={() => editions.refetch()}
-      />
-    );
+    return <EditionsUnavailable error={editions.error} onRefresh={() => editions.refetch()} />;
   }
 
   const retryable = locales.filter(isRetryable);
   const english = locales.find((l) => l.code === "en") ?? null;
+
+  const confirm = async () => {
+    if (!action) return;
+    try {
+      let results: RegenerateResult[];
+      if (action.kind === "retry") {
+        results = [];
+        for (const l of action.locales) results.push(await retryLocale.mutateAsync({ locale: l.code }));
+      } else if (action.kind === "locale") {
+        results = [
+          await regenLocale.mutateAsync({
+            locale: action.locale.code,
+            what: { text: true, audio: true },
+          }),
+        ];
+      } else {
+        results = [
+          await regenUnit.mutateAsync({
+            locale: action.locale.code,
+            unitId: action.unit.id,
+            what: action.what,
+          }),
+        ];
+      }
+      toast.success(`Queued ${describeQueued(results)}. Progress updates here.`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not queue the work.");
+    } finally {
+      setAction(null);
+    }
+  };
 
   return (
     <TooltipProvider>
@@ -131,10 +167,10 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
             <Button
               type="button"
               size="sm"
-              disabled={retryable.length === 0 || retry.isPending}
-              onClick={() => setConfirmRetry(true)}
+              disabled={retryable.length === 0 || busy}
+              onClick={() => setAction({ kind: "retry", locales: retryable })}
             >
-              {retry.isPending ? (
+              {busy ? (
                 <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
               ) : (
                 <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
@@ -153,135 +189,131 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
               setSelected(code);
             }}
           />
-          {current && <LocalePane locale={current} english={english} source={sourceContent} player={player} />}
+          {current && (
+            <LocalePane
+              locale={current}
+              english={english}
+              source={sourceContent}
+              player={player}
+              busy={busy}
+              onAction={setAction}
+            />
+          )}
         </div>
       </div>
 
-      <RetryFailedDialog
-        open={confirmRetry}
-        onOpenChange={setConfirmRetry}
-        locales={retryable}
-        pending={retry.isPending}
-        onConfirm={() => runRetry(retry, () => setConfirmRetry(false))}
-      />
+      {action && <ActionDialog action={action} pending={busy} onCancel={() => setAction(null)} onConfirm={confirm} />}
     </TooltipProvider>
   );
 }
 
-function runRetry(retry: ReturnType<typeof useRetryFailedReader>, done: () => void) {
-  retry.mutate(undefined, {
-    onSuccess: (saved) => {
-      done();
-      toast.success(
-        saved.queued > 0
-          ? `Queued ${saved.queued} language${saved.queued === 1 ? "" : "s"} again. Progress updates here.`
-          : "Nothing to retry: every language is ready or already working.",
-      );
-    },
-    onError: (e) => {
-      done();
-      toast.error(e instanceof Error ? e.message : "Could not queue the retry.");
-    },
+/** `5 units (3 translations and 2 voice calls)` across what the routes answered. */
+function describeQueued(results: RegenerateResult[]): string {
+  const units = results.reduce((n, r) => n + r.unitsQueued, 0);
+  const calls = describePlan({
+    translations: results.reduce((n, r) => n + r.translationCalls, 0),
+    voiceCalls: results.reduce((n, r) => n + r.voiceCalls, 0),
   });
+  return `${units} unit${units === 1 ? "" : "s"} (${calls})`;
 }
 
-function RetryFailedDialog({
-  open,
-  onOpenChange,
-  locales,
+/** The confirm dialog for each kind of requeue, with the estimated paid calls. */
+function ActionDialog({
+  action,
   pending,
+  onCancel,
   onConfirm,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  locales: EditionLocale[];
+  action: ReaderAction;
   pending: boolean;
+  onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const known = locales.length > 0;
-  const plan = sumPlans(
-    locales.map((l) =>
-      planRegenerate(
-        l,
-        l.units.filter((u) => u.status !== "ready"),
-      ),
-    ),
-  );
+  const common = {
+    open: true,
+    pending,
+    onConfirm,
+    onOpenChange: (open: boolean) => !open && onCancel(),
+  };
+  if (action.kind === "retry") {
+    const plan = sumPlans(action.locales.map(planRetry));
+    return (
+      <ConfirmSpendDialog
+        {...common}
+        title={
+          action.locales.length === 1 ? `Retry failed: ${action.locales[0].englishName}` : "Retry failed languages"
+        }
+        what={action.locales.map((l) => `${l.englishName}: ${retryUnitsLine(l)}`)}
+        cost={`up to ${describePlan(plan)}`}
+        notes={[
+          "Only units that failed or are out of date are redone. Ready units are not touched and not charged, and finished text of a failed unit is kept (only its narration runs again).",
+          "The backend works in the background; the exact calls are shown once it is queued.",
+        ]}
+        confirmLabel="Retry failed"
+      />
+    );
+  }
+  if (action.kind === "locale") {
+    const l = action.locale;
+    const plan = planRegenerate(l, l.units);
+    return (
+      <ConfirmSpendDialog
+        {...common}
+        title={`Regenerate ${l.englishName}`}
+        what={[
+          `All ${l.units.length} units of ${l.englishName}, translated and narrated again from the English source.`,
+        ]}
+        cost={describePlan(plan)}
+        notes={[
+          "This redoes units that are already ready and charges for them. The current edition stays served until the new one is complete; it publishes under a new revision.",
+        ]}
+        confirmLabel="Regenerate language"
+      />
+    );
+  }
+  const { locale, unit, label, what } = action;
+  const plan = planRegenerate(locale, [unit], what);
+  const part = what.text ? "text" : "narration";
   return (
     <ConfirmSpendDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title="Retry failed languages"
-      what={
-        known
-          ? locales.map((l) => {
-              const p = localeProgress(l);
-              return `${l.englishName}: ${p.total - p.ready} of ${p.total} units to redo`;
-            })
-          : ["Every language that is not ready, saved again from the stored source."]
-      }
-      cost={known ? `up to ${describePlan(plan)}` : "not known here: the language list is unavailable"}
-      notes={[
-        "Saves the stored English source again. Languages that are ready are not touched and not charged. Finished pages of a failed language are kept.",
-        "This runs for every failed language at once; the backend has no per-language retry yet.",
+      {...common}
+      title={`Regenerate ${part}: ${label}`}
+      what={[
+        what.text
+          ? `${label} in ${locale.englishName}: translated again${unit.voiced ? " and narrated again" : ""}.`
+          : `${label} in ${locale.englishName}: narrated again from its current translation.`,
       ]}
-      confirmLabel="Retry failed"
-      pending={pending}
-      onConfirm={onConfirm}
+      cost={describePlan(plan)}
+      notes={[
+        unit.voiced && what.text
+          ? "Narration always follows its text, so the page is voiced again too."
+          : "The translation stays as it is.",
+      ]}
+      confirmLabel={what.text ? "Regenerate text" : "Regenerate audio"}
     />
   );
 }
 
-function EditionsUnavailable({
-  error,
-  pages,
-  onRetryFailed,
-  retryDialog,
-  onRefresh,
-}: {
-  error: unknown;
-  pages: number;
-  onRetryFailed: () => void;
-  retryDialog: React.ReactNode;
-  onRefresh: () => void;
-}) {
-  const missingRoute = error instanceof ApiError && error.status === 404;
+function retryUnitsLine(l: EditionLocale): string {
+  const n = retryUnits(l).length;
+  const p = localeProgress(l);
+  return n > 0 ? `${n} of ${p.total} units to redo` : "the language itself is requeued (no unit to redo)";
+}
+
+function EditionsUnavailable({ error, onRefresh }: { error: unknown; onRefresh: () => void }) {
   return (
-    <TooltipProvider>
-      <div className="space-y-4 rounded-md border p-5">
-        <div className="flex items-start gap-3">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
-          <div className="space-y-1 text-sm">
-            <p className="font-medium">
-              {missingRoute
-                ? "The backend does not list a book's language editions yet."
-                : "Could not load the language editions."}
-            </p>
-            <p className="text-muted-foreground">
-              {missingRoute
-                ? `This book's source has ${pages} pages. Per-language status, translated text and narration cannot be shown until the backend offers the route below.`
-                : error instanceof Error
-                  ? error.message
-                  : "Try again in a moment."}
-            </p>
-            {missingRoute && <p className="font-mono text-xs text-muted-foreground">{READER_GAPS.list.endpoint}</p>}
-          </div>
+    <div className="space-y-4 rounded-md border p-5">
+      <div className="flex items-start gap-3">
+        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+        <div className="space-y-1 text-sm">
+          <p className="font-medium">Could not load the language editions.</p>
+          <p className="text-muted-foreground">{error instanceof Error ? error.message : "Try again in a moment."}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={onRefresh}>
-            <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Check again
-          </Button>
-          <Button type="button" size="sm" onClick={onRetryFailed}>
-            <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Retry failed
-          </Button>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Retry failed works without the list: it saves the stored source again, which requeues every language that is
-          not ready.
-        </p>
       </div>
-      {retryDialog}
-    </TooltipProvider>
+      <Button type="button" variant="outline" size="sm" onClick={onRefresh}>
+        <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Check again
+      </Button>
+    </div>
   );
 }
 
@@ -336,9 +368,7 @@ function LocaleList({
                   {p.ready}/{p.total}
                 </span>
               </div>
-              {l.localeStatus === "backfilling" && (
-                <p className="mt-1 text-[11px] text-muted-foreground">Not live yet</p>
-              )}
+              {!l.live && <p className="mt-1 text-[11px] text-muted-foreground">Not live yet</p>}
             </button>
           </li>
         );
@@ -352,11 +382,15 @@ function LocalePane({
   english,
   source,
   player,
+  busy,
+  onAction,
 }: {
   locale: EditionLocale;
   english: EditionLocale | null;
   source: ReaderSourceContent;
   player: NarrationPlayer;
+  busy: boolean;
+  onAction: OnAction;
 }) {
   const rows = React.useMemo(() => editionRows(source, locale), [source, locale]);
   const enRows = React.useMemo(() => (english ? editionRows(source, english) : null), [source, english]);
@@ -388,22 +422,37 @@ function LocalePane({
             {isSource ? "Source language (narrated, not translated)" : rtl ? "Right to left" : "Left to right"}
           </span>
           <div className="ml-auto flex items-center gap-2">
-            <GapButton
+            {isRetryable(locale) && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy}
+                onClick={() => onAction({ kind: "retry", locales: [locale] })}
+              >
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Retry failed
+              </Button>
+            )}
+            <Button
+              type="button"
               size="sm"
               variant="outline"
-              endpoint={READER_GAPS.regenerateLocale.endpoint}
-              why={READER_GAPS.regenerateLocale.why}
+              disabled={busy}
+              onClick={() => onAction({ kind: "locale", locale })}
             >
               <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Regenerate language
-            </GapButton>
+            </Button>
           </div>
         </div>
         {locale.status === "failed" && (
           <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs">
             <p className="font-medium text-destructive">
-              Failed after {locale.attempts} attempt{locale.attempts === 1 ? "" : "s"}
+              Failed after {locale.attempts} attempt
+              {locale.attempts === 1 ? "" : "s"}
             </p>
             <p className="mt-0.5 break-words text-destructive/90">{locale.error ?? "No reason was recorded."}</p>
+            {locale.rejectedText && (
+              <p className="mt-1 break-words text-muted-foreground">Turned down text: {locale.rejectedText}</p>
+            )}
           </div>
         )}
         {locale.publishedRevision && (
@@ -421,7 +470,15 @@ function LocalePane({
       </div>
       <ul className="divide-y">
         {rows.map((row, i) => (
-          <PageRow key={row.key} row={row} enRow={enRows?.[i] ?? null} locale={locale} player={player} />
+          <PageRow
+            key={row.key}
+            row={row}
+            enRow={enRows?.[i] ?? null}
+            locale={locale}
+            player={player}
+            busy={busy}
+            onAction={onAction}
+          />
         ))}
       </ul>
     </section>
@@ -433,11 +490,15 @@ function PageRow({
   enRow,
   locale,
   player,
+  busy,
+  onAction,
 }: {
   row: EditionRow;
   enRow: EditionRow | null;
   locale: EditionLocale;
   player: NarrationPlayer;
+  busy: boolean;
+  onAction: OnAction;
 }) {
   const rtl = isRtl(locale.code);
   const unit = row.main;
@@ -493,38 +554,54 @@ function PageRow({
         ) : (
           <span className="text-xs text-muted-foreground">not narrated</span>
         )}
-        <RowActions unit={unit} locale={locale} />
+        <RowActions unit={unit} locale={locale} label={row.label} busy={busy} onAction={onAction} />
       </div>
     </li>
   );
 }
 
-/** A row's page-level regenerate: both parts are gaps today, so they show disabled with the missing route. */
-function RowActions({ unit, locale }: { unit: EditionUnit | null; locale: EditionLocale }) {
+/** A row's page-level regenerate: its text (which voices a narrated page again) or only its narration. */
+function RowActions({
+  unit,
+  locale,
+  label,
+  busy,
+  onAction,
+}: {
+  unit: EditionUnit | null;
+  locale: EditionLocale;
+  label: string;
+  busy: boolean;
+  onAction: OnAction;
+}) {
   if (!unit) return null;
+  const ask = (what: RegenerateWhat) => onAction({ kind: "unit", locale, unit, label, what });
   return (
     <div className="flex gap-1">
-      <GapButton
+      <Button
+        type="button"
         size="sm"
         variant="ghost"
         className="h-6 px-2 text-xs"
-        endpoint={READER_GAPS.regenerateUnit.endpoint}
-        why={READER_GAPS.regenerateUnit.why}
-        aria-label={`Regenerate text for ${locale.englishName}`}
+        disabled={busy}
+        aria-label={`Regenerate text for ${label} in ${locale.englishName}`}
+        onClick={() => ask({ text: true, audio: unit.voiced })}
       >
         <RotateCcw className="mr-1 h-3 w-3" /> Text
-      </GapButton>
+      </Button>
       {unit.voiced && (
-        <GapButton
+        <Button
+          type="button"
           size="sm"
           variant="ghost"
           className="h-6 px-2 text-xs"
-          endpoint={READER_GAPS.regenerateUnit.endpoint}
-          why={READER_GAPS.regenerateUnit.why}
-          aria-label={`Regenerate audio for ${locale.englishName}`}
+          disabled={busy || !unit.text}
+          title={unit.text ? undefined : "Nothing to narrate yet"}
+          aria-label={`Regenerate audio for ${label} in ${locale.englishName}`}
+          onClick={() => ask({ text: false, audio: true })}
         >
           <RotateCcw className="mr-1 h-3 w-3" /> Audio
-        </GapButton>
+        </Button>
       )}
     </div>
   );

@@ -5,23 +5,29 @@ import {
   type EditionLocale,
   type EditionUnit,
   type WireReaderEditions,
+  type WireRegenerateResult,
 } from "../api/bookReaderEditions";
 import type { ReaderSourceContent } from "@/lib/books/readerSource";
 import {
   activeWordId,
   bookPageCounts,
+  describeOutcomes,
+  describeOutstanding,
   describePlan,
+  describeWork,
   editionRows,
   isRetryable,
-  isRtl,
+  isWorking,
   localeProgress,
-  planRegenerate,
+  outstandingUnits,
+  planRequeue,
   planRetry,
-  retryUnits,
+  queuedWork,
   renderUnitText,
+  scriptClass,
   sourceTextAt,
   sumPlans,
-  unitKind,
+  unitNote,
   wordPieces,
 } from "./readerEditions";
 
@@ -37,7 +43,6 @@ const unit = (path: string[], over: Partial<EditionUnit> = {}): EditionUnit => (
   durationMs: null,
   cues: [],
   words: {},
-  updatedAt: null,
   ...over,
 });
 
@@ -79,27 +84,18 @@ const locale = (units: EditionUnit[], over: Partial<EditionLocale> = {}): Editio
   code: "ar",
   englishName: "Arabic",
   nativeName: "العربية",
-  localeStatus: "live",
   live: true,
   readingDirection: "rtl",
   status: "pending",
   error: null,
   rejectedText: null,
   attempts: 0,
-  updatedAt: null,
   publishedRevision: null,
   units,
   ...over,
 });
 
 describe("unit paths", () => {
-  it("classifies units", () => {
-    expect(unitKind(["edition", "title"])).toBe("title");
-    expect(unitKind(["edition", "pages", "1", "text"])).toBe("page");
-    expect(unitKind(["edition", "pages", "1", "illustration", "alt"])).toBe("alt");
-    expect(unitKind(["assessment", "questions", "0", "prompt"])).toBe("question");
-    expect(unitKind(["assessment", "questions", "0", "choices", "1", "text"])).toBe("choice");
-  });
   it("reads the source by path", () => {
     expect(sourceTextAt(source, ["edition", "pages", "1", "illustration", "alt"])).toBe("A camel");
     expect(sourceTextAt(source, ["edition", "pages", "9", "text"])).toBeNull();
@@ -133,101 +129,185 @@ describe("progress and retry", () => {
     unit(["edition", "title"]),
     unit(["edition", "pages", "0", "text"], { status: "failed", text: null }),
     unit(["edition", "pages", "1", "text"], { status: "pending", text: null }),
+    unit(["edition", "pages", "2", "text"], { status: "missing", text: null }),
   ];
   it("counts units", () => {
-    expect(localeProgress(locale(units))).toEqual({
-      total: 3,
-      ready: 1,
-      failed: 1,
-      pending: 1,
-      stale: 0,
-    });
+    expect(localeProgress(locale(units))).toEqual({ total: 4, ready: 1, failed: 1, unfinished: 2 });
   });
-  it("is retryable when the language or a unit failed", () => {
-    expect(isRetryable(locale(units))).toBe(true);
+  it("is working only while the coordinator is queued or running", () => {
+    expect(isWorking(locale(units, { status: "pending" }))).toBe(true);
+    // A failed language is at rest though its units are still pending.
+    expect(isWorking(locale(units, { status: "failed" }))).toBe(false);
+    expect(isWorking(locale(units, { status: "ready" }))).toBe(false);
+  });
+  it("is retryable when the language or a unit failed, never while it is working", () => {
+    expect(isRetryable(locale(units, { status: "failed" }))).toBe(true);
+    expect(isRetryable(locale(units, { status: "stale" }))).toBe(true);
+    expect(isRetryable(locale(units, { status: "pending" }))).toBe(false);
     expect(isRetryable(locale([unit(["edition", "title"])], { status: "ready" }))).toBe(false);
     expect(isRetryable(locale([], { status: "failed" }))).toBe(true);
+  });
+  it("says what a unit that is not ready is doing", () => {
+    const pending = unit(["edition", "pages", "1", "text"], { status: "pending", text: null });
+    const redone = unit(["edition", "pages", "1", "text"], { status: "pending", text: "old" });
+    const retried = unit(["edition", "pages", "1", "text"], { status: "pending", text: null, attempts: 2 });
+    expect(unitNote({ status: "pending" }, pending)).toBe("Waiting");
+    expect(unitNote({ status: "pending" }, redone)).toBe("Being redone");
+    expect(unitNote({ status: "failed" }, pending)).toBe("Not started (language failed)");
+    expect(unitNote({ status: "failed" }, retried)).toBe("Not finished (language failed)");
+    expect(unitNote({ status: "failed" }, redone)).toBe("Not finished (language failed)");
+    expect(unitNote({ status: "missing" }, unit(["edition", "title"], { status: "missing", text: null }))).toBe(
+      "Not queued",
+    );
+    expect(unitNote({ status: "failed" }, unit(["edition", "title"], { status: "stale" }))).toBe("Out of date");
+    expect(unitNote({ status: "failed" }, unit(["edition", "title"]))).toBeNull();
+    expect(unitNote({ status: "failed" }, unit(["edition", "title"], { status: "failed" }))).toBeNull();
   });
 });
 
 describe("cost", () => {
-  const two = [{ voiced: true }, { voiced: false }];
-  it("one translation per unit, one voice call per narrated unit", () => {
-    expect(planRegenerate({ code: "fr" }, two)).toEqual({
-      locales: 1,
-      translations: 2,
-      voiceCalls: 1,
-    });
+  const page = (i: number, over: Partial<EditionUnit> = {}) => unit(["edition", "pages", String(i), "text"], over);
+  const alt = (i: number, over: Partial<EditionUnit> = {}) =>
+    unit(["edition", "pages", String(i), "illustration", "alt"], over);
+  const ready = (code: string) => locale([page(0), alt(0)], { code, status: "ready" });
+
+  it("a whole language: one translation per unit, one voice call per narrated unit", () => {
+    const l = ready("fr");
+    expect(planRequeue(l, l.units)).toEqual({ units: 2, translations: 2, voiceCalls: 1 });
   });
   it("never translates the source language", () => {
-    expect(planRegenerate({ code: "en" }, two)).toEqual({
-      locales: 1,
+    const l = ready("en");
+    expect(planRequeue(l, l.units)).toEqual({ units: 2, translations: 0, voiceCalls: 1 });
+  });
+  it("text-only still voices a narrated unit, because narration follows its text", () => {
+    const l = ready("fr");
+    expect(planRequeue(l, [l.units[0]], { text: true, audio: false })).toEqual({
+      units: 1,
+      translations: 1,
+      voiceCalls: 1,
+    });
+  });
+  it("audio-only resets narrated units only and keeps their translation", () => {
+    const l = ready("fr");
+    expect(planRequeue(l, l.units, { text: false, audio: true })).toEqual({
+      units: 1,
       translations: 0,
       voiceCalls: 1,
     });
   });
-  it("text-only still voices narrated units, because narration follows its text", () => {
-    expect(planRegenerate({ code: "fr" }, two, { text: true, audio: false })).toEqual({
-      locales: 1,
-      translations: 2,
-      voiceCalls: 1,
-    });
+
+  // The worker stops a language at its first failed unit: the rest stay pending with no attempt.
+  const stopped = (code = "fr") =>
+    locale(
+      [
+        unit(["edition", "title"]),
+        page(0),
+        page(1, { status: "failed", text: "kept", attempts: 3 }),
+        ...Array.from({ length: 10 }, (_, i) => page(i + 2, { status: "pending", text: null })),
+        ...Array.from({ length: 11 }, (_, i) => alt(i, { status: "pending", text: null })),
+      ],
+      { code, status: "failed" },
+    );
+
+  it("a retry runs every unit that is not ready, the never-started ones included", () => {
+    const l = stopped();
+    expect(outstandingUnits(l)).toHaveLength(22);
+    // 21 never-started units translate; the failed page keeps its text; 11 pages are voiced.
+    expect(planRetry(l)).toEqual({ units: 22, translations: 21, voiceCalls: 11 });
+    expect(describePlan(planRetry(l))).toBe("21 translations and 11 voice calls");
+    expect(describeOutstanding(l)).toBe("22 of 24 units: 1 failed, 21 not finished");
   });
-  it("audio-only queues narrated units only and keeps their translation", () => {
-    expect(planRegenerate({ code: "fr" }, two, { text: false, audio: true })).toEqual({
-      locales: 1,
-      translations: 0,
-      voiceCalls: 1,
-    });
+  it("a retry of the source language only voices", () => {
+    expect(planRetry(stopped("en"))).toEqual({ units: 22, translations: 0, voiceCalls: 11 });
   });
-  it("estimates a retry: finished text is kept, stale and empty units translate again", () => {
+  it("a retry translates again what is empty or out of date and keeps finished text", () => {
     const l = locale(
       [
         unit(["edition", "title"]),
-        unit(["edition", "pages", "0", "text"], {
-          status: "failed",
-          text: "kept",
-        }),
-        unit(["edition", "pages", "1", "text"], {
-          status: "failed",
-          text: null,
-        }),
-        unit(["edition", "pages", "2", "text"], {
-          status: "stale",
-          text: "old",
-        }),
-        unit(["edition", "pages", "3", "text"], {
-          status: "pending",
-          attempts: 2,
-          text: null,
-        }),
-        unit(["edition", "pages", "4", "text"], {
-          status: "pending",
-          attempts: 0,
-          text: null,
-        }),
+        page(0, { status: "failed", text: "kept" }),
+        page(1, { status: "failed", text: null }),
+        page(2, { status: "stale", text: "old" }),
+        page(3, { status: "pending", attempts: 2, text: null }),
+        page(4, { status: "missing", text: null }),
       ],
-      { code: "fr" },
+      { code: "fr", status: "failed" },
     );
-    expect(retryUnits(l)).toHaveLength(4);
-    expect(planRetry(l)).toEqual({
-      locales: 1,
-      translations: 3,
-      voiceCalls: 4,
+    expect(planRetry(l)).toEqual({ units: 5, translations: 4, voiceCalls: 5 });
+  });
+  it("a language whose units are all ready has nothing paid to retry", () => {
+    const l = locale([unit(["edition", "title"]), page(0)], { status: "failed" });
+    expect(planRetry(l)).toEqual({ units: 0, translations: 0, voiceCalls: 0 });
+    expect(describePlan(planRetry(l))).toBe("no paid calls");
+    expect(describeOutstanding(l)).toBe("the language itself is requeued (every unit is ready)");
+  });
+  it("one unit of a language that did not finish brings the outstanding units with it", () => {
+    const l = stopped();
+    // The ready page 0 again, plus the 22 outstanding units.
+    expect(planRequeue(l, [l.units[1]])).toEqual({ units: 23, translations: 22, voiceCalls: 12 });
+    // The failed page itself: counted once, translated again because text was asked for.
+    expect(planRequeue(l, [l.units[2]])).toEqual({ units: 22, translations: 22, voiceCalls: 11 });
+    expect(planRequeue(l, [l.units[2]], { text: false, audio: true })).toEqual({
+      units: 22,
+      translations: 21,
+      voiceCalls: 11,
     });
   });
   it("sums and describes", () => {
-    const sum = sumPlans([planRegenerate({ code: "fr" }, two), planRegenerate({ code: "ur" }, two)]);
-    expect(sum).toEqual({ locales: 2, translations: 4, voiceCalls: 2 });
-    expect(describePlan(sum)).toBe("4 translations and 2 voice calls");
+    const sum = sumPlans([planRequeue(ready("fr"), ready("fr").units), planRetry(stopped())]);
+    expect(sum).toEqual({ units: 24, translations: 23, voiceCalls: 12 });
+    expect(describeWork(sum)).toBe("24 units (23 translations and 12 voice calls)");
     expect(describePlan({ translations: 1, voiceCalls: 0 })).toBe("1 translation");
-    expect(describePlan({ translations: 0, voiceCalls: 0 })).toBe("no paid calls");
+    expect(describeWork({ units: 1, translations: 0, voiceCalls: 1 })).toBe("1 unit (1 voice call)");
+  });
+  it("reports the plan when the route counted only the units it reset", () => {
+    const plan = planRetry(stopped());
+    const reset = { unitsQueued: 1, translationCalls: 0, voiceCalls: 1, alreadyRunning: false };
+    expect(queuedWork(plan, reset)).toEqual(plan);
+    // A route that counts everything is taken at its word.
+    const all = { unitsQueued: 23, translationCalls: 22, voiceCalls: 12, alreadyRunning: false };
+    expect(queuedWork(plan, all)).toEqual({ units: 23, translations: 22, voiceCalls: 12 });
+  });
+});
+
+describe("requeue outcomes", () => {
+  const work = { units: 22, translations: 21, voiceCalls: 11 };
+  it("one language queued", () => {
+    expect(describeOutcomes([{ name: "French", kind: "queued", work }])).toEqual({
+      queued: "Queued 22 units (21 translations and 11 voice calls). Progress updates here.",
+      alreadyRunning: null,
+      failed: null,
+    });
+  });
+  it("a batch that half worked says what was queued and what was not", () => {
+    expect(
+      describeOutcomes([
+        { name: "French", kind: "queued", work },
+        { name: "Urdu", kind: "failed", reason: "HTTP 500" },
+        { name: "Spanish", kind: "queued", work: { units: 1, translations: 0, voiceCalls: 1 } },
+        { name: "Arabic", kind: "already-running" },
+      ]),
+    ).toEqual({
+      queued: "Queued 23 units (21 translations and 12 voice calls) in French, Spanish. Progress updates here.",
+      alreadyRunning: "Arabic: already being worked on, nothing new was queued.",
+      failed: "Not queued: Urdu (HTTP 500).",
+    });
   });
 });
 
 describe("narration text", () => {
-  it("shows word tokens as the spelling they were voiced with", () => {
-    expect(renderUnitText({ text: "to the {{word:w_1}}.", words: { w_1: "شجرة" } })).toBe("to the شجرة.");
+  const library = new Map([
+    ["w_1", "شَجَرة"],
+    ["w_2", "جمل"],
+  ]);
+  it("shows a narrated unit's word tokens as the spelling they were voiced with", () => {
+    expect(renderUnitText("to the {{word:w_1}}.", { w_1: "شجرة" }, library)).toBe("to the شجرة.");
+  });
+  it("shows the tokens of a unit that is not narrated as the word library spells them", () => {
+    expect(renderUnitText("A {{word:w_2}} by the {{word:w_1}}", {}, library)).toBe("A جمل by the شَجَرة");
+  });
+  it("never shows a raw token", () => {
+    expect(renderUnitText("A {{word:gone}}", {}, library)).toBe("A [word]");
+    expect(renderUnitText(null, {}, library)).toBe("");
   });
   it("splits words the way the cues count them", () => {
     expect(wordPieces("a  bb c").map((w) => [w.id, w.text, w.space])).toEqual([
@@ -245,10 +325,11 @@ describe("narration text", () => {
     expect(activeWordId(cues, 450)).toBeNull();
     expect(activeWordId(cues, 700)).toBe("w2");
   });
-  it("knows right-to-left languages", () => {
-    expect(isRtl("ar")).toBe(true);
-    expect(isRtl("ur")).toBe(true);
-    expect(isRtl("tr")).toBe(false);
+  it("sets Urdu in Nastaliq whatever its region, other right-to-left languages in Naskh", () => {
+    expect(scriptClass({ code: "ur", readingDirection: "rtl" })).toContain("font-nastaliq");
+    expect(scriptClass({ code: "ur-PK", readingDirection: "rtl" })).toContain("font-nastaliq");
+    expect(scriptClass({ code: "ar", readingDirection: "rtl" })).toContain("font-naskh");
+    expect(scriptClass({ code: "tr", readingDirection: "ltr" })).toBe("");
   });
 });
 
@@ -311,12 +392,9 @@ describe("editions adapter", () => {
   };
   it("maps the route's snake_case to the view's camelCase", () => {
     const out = adaptReaderEditions(wire);
-    expect(out.bookId).toBe("b");
-    expect(out.sourceHash).toBe("h");
     expect(out.locales[0]).toMatchObject({
       englishName: "French",
       nativeName: "Francais",
-      localeStatus: "live",
       live: true,
       readingDirection: "ltr",
       rejectedText: "bad",
@@ -325,7 +403,6 @@ describe("editions adapter", () => {
     expect(out.locales[0].units[0]).toMatchObject({
       audioUrl: "https://x/a.mp3",
       durationMs: 1200,
-      updatedAt: "t",
     });
   });
   it("maps a requeue answer", () => {
@@ -337,13 +414,17 @@ describe("editions adapter", () => {
         units_queued: 3,
         translation_calls: 2,
         voice_calls: 1,
-      }),
-    ).toEqual({
-      bookId: "b",
-      locale: "fr",
-      unitsQueued: 3,
-      translationCalls: 2,
-      voiceCalls: 1,
+      } as WireRegenerateResult),
+    ).toEqual({ unitsQueued: 3, translationCalls: 2, voiceCalls: 1, alreadyRunning: false });
+  });
+  it("reads an answer that the language is already running, with or without counts", () => {
+    expect(adaptRegenerateResult({ already_running: true })).toEqual({
+      unitsQueued: 0,
+      translationCalls: 0,
+      voiceCalls: 0,
+      alreadyRunning: true,
     });
+    expect(adaptRegenerateResult({ state: "already_running", units_queued: 0 }).alreadyRunning).toBe(true);
+    expect(adaptRegenerateResult({ state: "queued", units_queued: 4 }).alreadyRunning).toBe(false);
   });
 });

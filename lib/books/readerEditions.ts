@@ -3,28 +3,9 @@
  * editions are grouped, summarised and costed. No React, no fetching.
  */
 
-import type { EditionLocale, EditionStatus, EditionUnit } from "@/lib/api/bookReader";
+import type { EditionLocale, EditionStatus, EditionUnit, RegenerateResult } from "@/lib/api/bookReaderEditions";
 import type { ReaderSourceContent } from "./readerSource";
 import { displayStoryText } from "./storyWords";
-
-const RTL_CODES = new Set(["ar", "ur", "fa", "he", "ps", "sd", "ug", "ckb"]);
-
-export function isRtl(code: string): boolean {
-  return RTL_CODES.has(code.split("-")[0]);
-}
-
-export type UnitKind = "title" | "page" | "alt" | "question" | "choice";
-
-export function unitKind(path: readonly string[]): UnitKind {
-  if (path[0] === "assessment") return path.includes("choices") ? "choice" : "question";
-  if (path[1] === "title") return "title";
-  return path[3] === "illustration" ? "alt" : "page";
-}
-
-/** The page index (0-based) of a page text or picture-description unit. */
-export function unitPageIndex(path: readonly string[]): number | null {
-  return path[1] === "pages" ? Number(path[2]) : null;
-}
 
 export function sourceTextAt(content: ReaderSourceContent, path: readonly string[]): string | null {
   let at: unknown = content;
@@ -104,92 +85,193 @@ export interface LocaleProgress {
   total: number;
   ready: number;
   failed: number;
-  pending: number;
-  stale: number;
+  /** Not ready and not failed: waiting, never started or out of date. */
+  unfinished: number;
 }
 
 export function localeProgress(locale: EditionLocale): LocaleProgress {
   const count = (s: EditionStatus) => locale.units.filter((u) => u.status === s).length;
-  return {
-    total: locale.units.length,
-    ready: count("ready"),
-    failed: count("failed"),
-    pending: count("pending"),
-    stale: count("stale"),
-  };
+  const ready = count("ready");
+  const failed = count("failed");
+  return { total: locale.units.length, ready, failed, unfinished: locale.units.length - ready - failed };
 }
 
-/** Whether the locale has anything a retry would pick up. */
+/**
+ * Whether the backend worker has the language: its coordinator is queued or
+ * running. A failed language is at rest, whatever its units say: the worker
+ * stops at the first unit that fails and leaves the rest pending.
+ */
+export function isWorking(locale: Pick<EditionLocale, "status">): boolean {
+  return locale.status === "pending";
+}
+
+/** Whether a retry has something to pick up. Never while the worker has the language. */
 export function isRetryable(locale: EditionLocale): boolean {
+  if (isWorking(locale)) return false;
   return locale.status === "failed" || locale.status === "stale" || localeProgress(locale).failed > 0;
 }
 
+/** What a unit that is not ready is doing, in the view's words; null for a ready or failed unit. */
+export function unitNote(locale: Pick<EditionLocale, "status">, unit: EditionUnit): string | null {
+  if (unit.status === "ready" || unit.status === "failed") return null;
+  if (unit.status === "stale") return "Out of date";
+  if (isWorking(locale)) return unit.text ? "Being redone" : "Waiting";
+  if (locale.status === "failed") {
+    return unit.text || unit.attempts > 0 ? "Not finished (language failed)" : "Not started (language failed)";
+  }
+  return "Not queued";
+}
+
+/** The paid work the worker does for one language. */
 export interface RegeneratePlan {
-  locales: number;
+  units: number;
   /** Translation calls (the source language is never translated). */
   translations: number;
   /** Narration (voice) calls. */
   voiceCalls: number;
 }
 
+/** Units the worker runs whenever the language is requeued: everything that is not ready. */
+export function outstandingUnits(locale: EditionLocale): EditionUnit[] {
+  return locale.units.filter((u) => u.status !== "ready");
+}
+
+/** A unit the worker cannot reuse the text of: it has none, or it was made from an older source. */
+const needsTranslation = (u: EditionUnit) => !u.text || u.status === "stale";
+
 /**
- * What regenerating `units` of `locale` will ask of the worker, mirroring the
- * backend's own plan: a narrated unit is always voiced again (narration follows
- * its text); with text off only narrated units are queued and keep their
- * translation; the source language is never translated.
+ * Everything the worker runs once `chosen` units of `locale` are reset and the
+ * language is requeued. A requeued language runs every unit that is not ready,
+ * so the plan is the chosen units plus the rest of the outstanding ones: after
+ * a failure that includes the units that never started.
+ *
+ * Of the chosen units: a narrated unit is always voiced again (narration
+ * follows its text); with text off only narrated units are reset and keep a
+ * current translation. Of the others: finished text is kept and only the voice
+ * runs. The source language is never translated.
  */
-export function planRegenerate(
-  locale: Pick<EditionLocale, "code">,
-  units: ReadonlyArray<Pick<EditionUnit, "voiced">>,
+export function planRequeue(
+  locale: EditionLocale,
+  chosen: readonly EditionUnit[],
   what: { text: boolean; audio: boolean } = { text: true, audio: true },
 ): RegeneratePlan {
-  const queued = what.text ? units : units.filter((u) => u.voiced);
+  const reset = what.text ? chosen : chosen.filter((u) => u.voiced);
+  const others = outstandingUnits(locale).filter((u) => !reset.includes(u));
+  const translated = [...(what.text ? reset : reset.filter(needsTranslation)), ...others.filter(needsTranslation)];
   return {
-    locales: 1,
-    translations: what.text && locale.code !== "en" ? queued.length : 0,
-    voiceCalls: queued.filter((u) => u.voiced).length,
+    units: reset.length + others.length,
+    translations: locale.code === "en" ? 0 : translated.length,
+    voiceCalls: [...reset, ...others].filter((u) => u.voiced).length,
   };
 }
 
-/** Units "retry failed" requeues: failed, stale, or retried and still waiting. */
-export function retryUnits(locale: EditionLocale): EditionUnit[] {
-  return locale.units.filter(
-    (u) => u.status === "failed" || u.status === "stale" || (u.status === "pending" && u.attempts > 0),
-  );
-}
-
-/** Estimated calls of a retry: finished text is kept, so only units without current text translate again. */
+/** A retry resets nothing that is ready: it runs what is outstanding. */
 export function planRetry(locale: EditionLocale): RegeneratePlan {
-  const units = retryUnits(locale);
-  return {
-    locales: 1,
-    translations: locale.code === "en" ? 0 : units.filter((u) => !u.text || u.status === "stale").length,
-    voiceCalls: units.filter((u) => u.voiced).length,
-  };
+  return planRequeue(locale, []);
 }
 
 export function sumPlans(plans: readonly RegeneratePlan[]): RegeneratePlan {
   return plans.reduce(
     (a, p) => ({
-      locales: a.locales + p.locales,
+      units: a.units + p.units,
       translations: a.translations + p.translations,
       voiceCalls: a.voiceCalls + p.voiceCalls,
     }),
-    { locales: 0, translations: 0, voiceCalls: 0 },
+    { units: 0, translations: 0, voiceCalls: 0 },
   );
 }
 
-/** `3 translations and 3 voice calls`, `no calls`. */
-export function describePlan(plan: Omit<RegeneratePlan, "locales">): string {
+/**
+ * What a confirmed requeue will run: the plan made from the list, or the
+ * route's own count where that is higher. The route may count only the units
+ * it reset, which leaves out the ones that never started.
+ */
+export function queuedWork(plan: RegeneratePlan, result: RegenerateResult): RegeneratePlan {
+  return {
+    units: Math.max(plan.units, result.unitsQueued),
+    translations: Math.max(plan.translations, result.translationCalls),
+    voiceCalls: Math.max(plan.voiceCalls, result.voiceCalls),
+  };
+}
+
+/** `3 translations and 3 voice calls`, `no paid calls`. */
+export function describePlan(plan: Pick<RegeneratePlan, "translations" | "voiceCalls">): string {
   const parts: string[] = [];
   if (plan.translations) parts.push(`${plan.translations} translation${plan.translations === 1 ? "" : "s"}`);
   if (plan.voiceCalls) parts.push(`${plan.voiceCalls} voice call${plan.voiceCalls === 1 ? "" : "s"}`);
   return parts.length ? parts.join(" and ") : "no paid calls";
 }
 
-/** A unit's text with each word token shown as the spelling it was voiced with. */
-export function renderUnitText(unit: Pick<EditionUnit, "text" | "words">): string {
-  return displayStoryText(unit.text ?? "", (id) => unit.words[id]);
+/** `5 units (3 translations and 2 voice calls)`. */
+export function describeWork(plan: RegeneratePlan): string {
+  return `${plan.units} unit${plan.units === 1 ? "" : "s"} (${describePlan(plan)})`;
+}
+
+/** What a retry will run in one language: `33 of 40 units: 1 failed, 32 not finished`. */
+export function describeOutstanding(locale: EditionLocale): string {
+  const p = localeProgress(locale);
+  const outstanding = p.failed + p.unfinished;
+  if (!outstanding) return "the language itself is requeued (every unit is ready)";
+  const parts: string[] = [];
+  if (p.failed) parts.push(`${p.failed} failed`);
+  if (p.unfinished) parts.push(`${p.unfinished} not finished`);
+  return `${outstanding} of ${p.total} units: ${parts.join(", ")}`;
+}
+
+/** How one language's requeue went. */
+export type RequeueOutcome =
+  | { name: string; kind: "queued"; work: RegeneratePlan }
+  | { name: string; kind: "already-running" }
+  | { name: string; kind: "failed"; reason: string };
+
+/**
+ * The messages for a batch of requeues, one per kind of outcome, so a batch
+ * that half worked says what was queued as well as what was not.
+ */
+export function describeOutcomes(outcomes: readonly RequeueOutcome[]): {
+  queued: string | null;
+  alreadyRunning: string | null;
+  failed: string | null;
+} {
+  const queued = outcomes.filter((o) => o.kind === "queued");
+  const running = outcomes.filter((o) => o.kind === "already-running");
+  const failed = outcomes.filter((o) => o.kind === "failed");
+  const names = (list: readonly RequeueOutcome[]) => list.map((o) => o.name).join(", ");
+  const single = outcomes.length === 1;
+  return {
+    queued: queued.length
+      ? `Queued ${describeWork(sumPlans(queued.map((o) => o.work)))}${single ? "" : ` in ${names(queued)}`}. Progress updates here.`
+      : null,
+    alreadyRunning: running.length
+      ? `${names(running)}: already being worked on, nothing new was queued.`
+      : null,
+    failed: failed.length
+      ? `Not queued: ${failed.map((o) => `${o.name} (${o.reason})`).join("; ")}.`
+      : null,
+  };
+}
+
+/** Shown for a word token whose word is not in the library (or the library has not loaded). */
+const UNKNOWN_WORD = "[word]";
+
+/**
+ * A text with each `{{word:<id>}}` token written as its word. A narrated unit
+ * records the spelling it was voiced with; every other text (the English
+ * source, a picture description, a question, a choice) takes the word
+ * library's spelling.
+ */
+export function renderUnitText(
+  text: string | null,
+  voicedAs: Readonly<Record<string, string>>,
+  librarySpelling: ReadonlyMap<string, string>,
+): string {
+  return displayStoryText(text ?? "", (id) => voicedAs[id] ?? librarySpelling.get(id) ?? UNKNOWN_WORD);
+}
+
+/** Urdu is set in Nastaliq, the other right-to-left languages in Naskh (the vowelled face Review uses). */
+export function scriptClass(locale: Pick<EditionLocale, "code" | "readingDirection">): string {
+  if (locale.code.toLowerCase().split("-")[0] === "ur") return "font-nastaliq leading-[2.1]";
+  return locale.readingDirection === "rtl" ? "font-naskh leading-loose" : "";
 }
 
 export interface WordPiece {

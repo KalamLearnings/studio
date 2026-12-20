@@ -8,15 +8,18 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getReaderEditions,
   getReaderSource,
+  isEditionsRouteMissing,
   regenerateReaderLocale,
   regenerateReaderUnit,
   retryFailedReaderLocale,
   saveReaderSource,
   type RegenerateWhat,
 } from '@/lib/api/bookReader';
+import { isWorking } from '@/lib/books/readerEditions';
 import type { ReaderSourceContent } from '@/lib/books/readerSource';
 
 const key = (bookId: string | null) => ['book-reader-source', bookId] as const;
+const editionsKey = (bookId: string | null) => ['book-reader-editions', bookId] as const;
 
 export function useReaderSource(bookId: string | null) {
   return useQuery({
@@ -31,24 +34,28 @@ export function useSaveReaderSource(bookId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (content: ReaderSourceContent) => saveReaderSource(bookId, content),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: key(bookId) }),
+    // A save queues the editions again, so the Languages view is out of date too.
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: key(bookId) }),
+        queryClient.invalidateQueries({ queryKey: editionsKey(bookId) }),
+      ]),
   });
 }
 
-const editionsKey = (bookId: string | null) => ['book-reader-editions', bookId] as const;
-
-/** The book's language editions. While any language is working the list refreshes. */
+/**
+ * The book's language editions. The list refreshes while a language is queued
+ * or running; a failed language is at rest however many of its units never
+ * started, so it does not keep the list polling.
+ */
 export function useReaderEditions(bookId: string | null) {
   return useQuery({
     queryKey: editionsKey(bookId),
     queryFn: () => getReaderEditions(bookId!),
     enabled: !!bookId,
     staleTime: 10 * 1000,
-    retry: 1,
-    refetchInterval: (query) =>
-      query.state.data?.locales.some((l) => l.status === 'pending' || l.units.some((u) => u.status === 'pending'))
-        ? 8000
-        : false,
+    retry: (failures, error) => failures < 1 && !isEditionsRouteMissing(error),
+    refetchInterval: (query) => (query.state.data?.locales.some(isWorking) ? 8000 : false),
   });
 }
 
@@ -56,7 +63,8 @@ function useRequeue<V>(bookId: string, run: (vars: V) => ReturnType<typeof retry
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: run,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: editionsKey(bookId) }),
+    // Refetched whether the route queued the work or refused it: either way the list has moved on.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: editionsKey(bookId) }),
   });
 }
 
@@ -74,7 +82,7 @@ export function useRegenerateReaderUnit(bookId: string) {
   );
 }
 
-/** Requeues only what failed or went stale in one language; finished units are kept. */
+/** Requeues a language that did not finish: everything not ready runs, finished units are kept. */
 export function useRetryFailedReaderLocale(bookId: string) {
   return useRequeue(bookId, (v: { locale: string }) => retryFailedReaderLocale(bookId, v.locale));
 }

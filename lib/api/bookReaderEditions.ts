@@ -26,14 +26,12 @@ export interface EditionUnit {
   cues: Array<{ word_id: string; start_ms: number; end_ms: number }>;
   /** The spelling each `{{word:<id>}}` token was voiced with. */
   words: Record<string, string>;
-  updatedAt: string | null;
 }
 
 export interface EditionLocale {
   code: string;
   englishName: string;
   nativeName: string;
-  localeStatus: string;
   /** false while the language is only being backfilled: not served to the app. */
   live: boolean;
   readingDirection: 'ltr' | 'rtl';
@@ -43,26 +41,23 @@ export interface EditionLocale {
   /** What the gates turned down on the last failed attempt. */
   rejectedText: string | null;
   attempts: number;
-  updatedAt: string | null;
   /** The published revision, null until every unit is ready. */
   publishedRevision: string | null;
   units: EditionUnit[];
 }
 
 export interface ReaderEditions {
-  bookId: string;
-  /** null when the book has no reader source. */
-  sourceHash: string | null;
+  /** Empty when the book has no reader source. */
   locales: EditionLocale[];
 }
 
-/** What a requeue will ask of the worker (it spends credit; the worker does the calls). */
+/** What a requeue route answered (it spends credit; the worker does the calls). */
 export interface RegenerateResult {
-  bookId: string;
-  locale: string;
   unitsQueued: number;
   translationCalls: number;
   voiceCalls: number;
+  /** true: the language was already being worked on and nothing new was queued. */
+  alreadyRunning: boolean;
 }
 
 /** The unit as the route sends it. */
@@ -106,31 +101,32 @@ export interface WireReaderEditions {
   locales: WireEditionLocale[];
 }
 
+/**
+ * A requeue route's answer. Today the counts cover only the units the route
+ * reset; a later backend counts everything the worker will run and may answer
+ * that the language is already running instead of queueing it again. Fields
+ * this view does not read are left out, so both answers fit.
+ */
 export interface WireRegenerateResult {
-  book_id: string;
-  locale: string;
-  source_hash: string;
-  units_queued: number;
-  translation_calls: number;
-  voice_calls: number;
+  units_queued?: number;
+  translation_calls?: number;
+  voice_calls?: number;
+  already_running?: boolean;
+  state?: string;
 }
 
 export function adaptReaderEditions(wire: WireReaderEditions): ReaderEditions {
   return {
-    bookId: wire.book_id,
-    sourceHash: wire.source_hash,
     locales: wire.locales.map((l) => ({
       code: l.code,
       englishName: l.english_name,
       nativeName: l.native_name,
-      localeStatus: l.locale_status,
       live: l.live,
       readingDirection: l.reading_direction,
       status: l.status,
       error: l.error,
       rejectedText: l.rejected_text,
       attempts: l.attempts,
-      updatedAt: l.updated_at,
       publishedRevision: l.published_revision,
       units: l.units.map((u) => ({
         id: u.id,
@@ -144,7 +140,6 @@ export function adaptReaderEditions(wire: WireReaderEditions): ReaderEditions {
         durationMs: u.duration_ms,
         cues: u.cues,
         words: u.words,
-        updatedAt: u.updated_at,
       })),
     })),
   };
@@ -152,11 +147,10 @@ export function adaptReaderEditions(wire: WireReaderEditions): ReaderEditions {
 
 export function adaptRegenerateResult(wire: WireRegenerateResult): RegenerateResult {
   return {
-    bookId: wire.book_id,
-    locale: wire.locale,
-    unitsQueued: wire.units_queued,
-    translationCalls: wire.translation_calls,
-    voiceCalls: wire.voice_calls,
+    unitsQueued: wire.units_queued ?? 0,
+    translationCalls: wire.translation_calls ?? 0,
+    voiceCalls: wire.voice_calls ?? 0,
+    alreadyRunning: wire.already_running === true || wire.state === 'already_running',
   };
 }
 

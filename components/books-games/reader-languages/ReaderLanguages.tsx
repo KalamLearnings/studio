@@ -16,7 +16,15 @@ import { toast } from "sonner";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { EditionLocale, EditionStatus, EditionUnit, RegenerateResult, RegenerateWhat } from "@/lib/api/bookReader";
+import {
+  isAlreadyRunning,
+  isEditionsRouteMissing,
+  type EditionLocale,
+  type EditionStatus,
+  type EditionUnit,
+  type RegenerateResult,
+  type RegenerateWhat,
+} from "@/lib/api/bookReader";
 import {
   useReaderEditions,
   useReaderSource,
@@ -24,28 +32,34 @@ import {
   useRegenerateReaderUnit,
   useRetryFailedReaderLocale,
 } from "@/lib/hooks/useReaderSource";
+import { useWords } from "@/lib/hooks/useWords";
 import {
-  activeWordId,
+  describeOutcomes,
+  describeOutstanding,
   describePlan,
   editionRows,
   formatDuration,
   isRetryable,
-  isRtl,
+  isWorking,
   localeProgress,
-  planRegenerate,
+  planRequeue,
   planRetry,
-  retryUnits,
+  queuedWork,
   renderUnitText,
+  scriptClass,
   sumPlans,
+  unitNote,
   wordPieces,
   type EditionRow,
+  type RegeneratePlan,
+  type RequeueOutcome,
 } from "@/lib/books/readerEditions";
-import { displayStoryText } from "@/lib/books/storyWords";
 import type { ReaderSourceContent } from "@/lib/books/readerSource";
 import { resolveAudioUrl } from "@/lib/services/audioService";
+import { useEnvironmentStore } from "@/lib/stores/environmentStore";
 import { cn } from "@/lib/utils";
 import { ConfirmSpendDialog } from "./ConfirmSpendDialog";
-import { useNarrationPlayer, type NarrationPlayer } from "./useNarrationPlayer";
+import { useActiveWord, useNarrationPlayer, type NarrationPlayer } from "./useNarrationPlayer";
 
 const STATUS_BADGE: Record<EditionStatus, { label: string; variant: BadgeProps["variant"] }> = {
   ready: { label: "Ready", variant: "default" },
@@ -55,14 +69,10 @@ const STATUS_BADGE: Record<EditionStatus, { label: string; variant: BadgeProps["
   missing: { label: "Not queued", variant: "outline" },
 };
 
-/** Urdu is set in Nastaliq, Arabic in Naskh (the vowelled face Review uses). */
-function scriptClass(code: string): string {
-  if (code === "ur") return "font-nastaliq leading-[2.1]";
-  return isRtl(code) ? "font-naskh leading-loose" : "";
-}
+const WORKING_TITLE = "This language is being worked on";
 
 /** A requeue the person has asked for and not yet confirmed. */
-export type ReaderAction =
+type ReaderAction =
   | { kind: "retry"; locales: EditionLocale[] }
   | { kind: "locale"; locale: EditionLocale }
   | {
@@ -75,10 +85,24 @@ export type ReaderAction =
 
 type OnAction = (action: ReaderAction) => void;
 
+/** Word id to the word library's spelling, for the `{{word:<id>}}` tokens. */
+type Spelling = ReadonlyMap<string, string>;
+
+const BOTH: RegenerateWhat = { text: true, audio: true };
+
+/** What an action will run, from the list as it stood when the person asked. */
+function actionPlan(action: Exclude<ReaderAction, { kind: "retry" }>): RegeneratePlan {
+  return action.kind === "locale"
+    ? planRequeue(action.locale, action.locale.units, BOTH)
+    : planRequeue(action.locale, [action.unit], action.what);
+}
+
 export function ReaderLanguages({ bookId }: { bookId: string }) {
   const source = useReaderSource(bookId);
   const editions = useReaderEditions(bookId);
   const player = useNarrationPlayer();
+  const { words } = useWords();
+  const spelling = React.useMemo<Spelling>(() => new Map(words.map((w) => [w.id, w.arabic])), [words]);
   const [selected, setSelected] = React.useState<string | null>(null);
   const [action, setAction] = React.useState<ReaderAction | null>(null);
   const retryLocale = useRetryFailedReaderLocale(bookId);
@@ -88,7 +112,14 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
 
   const sourceContent = source.data?.source?.content ?? null;
   const locales = editions.data?.locales ?? [];
-  const current = locales.find((l) => l.code === selected) ?? locales.find(isRetryable) ?? locales[0] ?? null;
+  // Chosen once, when the list first arrives: a later refresh never moves the pane by itself.
+  const opening = locales.find(isRetryable) ?? locales[0] ?? null;
+  if (selected === null && opening) setSelected(opening.code);
+  const current = locales.find((l) => l.code === selected) ?? opening;
+  const currentCode = current?.code ?? null;
+
+  const { stop } = player;
+  React.useEffect(() => stop, [currentCode, stop]);
 
   if (source.isLoading || editions.isLoading) {
     return (
@@ -111,37 +142,36 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
   }
 
   const retryable = locales.filter(isRetryable);
+  const working = locales.filter(isWorking);
   const english = locales.find((l) => l.code === "en") ?? null;
 
   const confirm = async () => {
     if (!action) return;
-    try {
-      let results: RegenerateResult[];
-      if (action.kind === "retry") {
-        results = [];
-        for (const l of action.locales) results.push(await retryLocale.mutateAsync({ locale: l.code }));
-      } else if (action.kind === "locale") {
-        results = [
-          await regenLocale.mutateAsync({
-            locale: action.locale.code,
-            what: { text: true, audio: true },
-          }),
-        ];
-      } else {
-        results = [
-          await regenUnit.mutateAsync({
-            locale: action.locale.code,
-            unitId: action.unit.id,
-            what: action.what,
-          }),
-        ];
-      }
-      toast.success(`Queued ${describeQueued(results)}. Progress updates here.`);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not queue the work.");
-    } finally {
-      setAction(null);
-    }
+    const jobs =
+      action.kind === "retry"
+        ? action.locales.map((l) => ({
+            name: l.englishName,
+            plan: planRetry(l),
+            run: () => retryLocale.mutateAsync({ locale: l.code }),
+          }))
+        : [
+            {
+              name: action.locale.englishName,
+              plan: actionPlan(action),
+              run: () =>
+                action.kind === "locale"
+                  ? regenLocale.mutateAsync({ locale: action.locale.code, what: BOTH })
+                  : regenUnit.mutateAsync({ locale: action.locale.code, unitId: action.unit.id, what: action.what }),
+            },
+          ];
+    // One language at a time, each to its own outcome: one refusal does not hide what the others queued.
+    const outcomes: RequeueOutcome[] = [];
+    for (const job of jobs) outcomes.push(await settle(job));
+    setAction(null);
+    const said = describeOutcomes(outcomes);
+    if (said.queued) toast.success(said.queued);
+    if (said.alreadyRunning) toast.info(said.alreadyRunning);
+    if (said.failed) toast.error(said.failed);
   };
 
   return (
@@ -151,6 +181,7 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
           <p className="text-sm text-muted-foreground">
             {sourceContent.edition.pages.length} pages · {locales.length} languages ·{" "}
             {locales.filter((l) => l.status === "ready").length} ready
+            {working.length > 0 && ` · ${working.length} working`}
             {retryable.length > 0 && <span className="text-destructive"> · {retryable.length} need attention</span>}
           </p>
           <div className="flex items-center gap-2">
@@ -181,19 +212,13 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
         </div>
 
         <div className="grid gap-4 lg:grid-cols-[250px_minmax(0,1fr)]">
-          <LocaleList
-            locales={locales}
-            currentCode={current?.code ?? null}
-            onSelect={(code) => {
-              player.stop();
-              setSelected(code);
-            }}
-          />
+          <LocaleList locales={locales} currentCode={currentCode} onSelect={setSelected} />
           {current && (
             <LocalePane
               locale={current}
               english={english}
               source={sourceContent}
+              spelling={spelling}
               player={player}
               busy={busy}
               onAction={setAction}
@@ -207,17 +232,24 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
   );
 }
 
-/** `5 units (3 translations and 2 voice calls)` across what the routes answered. */
-function describeQueued(results: RegenerateResult[]): string {
-  const units = results.reduce((n, r) => n + r.unitsQueued, 0);
-  const calls = describePlan({
-    translations: results.reduce((n, r) => n + r.translationCalls, 0),
-    voiceCalls: results.reduce((n, r) => n + r.voiceCalls, 0),
-  });
-  return `${units} unit${units === 1 ? "" : "s"} (${calls})`;
+/** Runs one language's requeue to an outcome; a route that says the language is already running is not an error. */
+async function settle(job: {
+  name: string;
+  plan: RegeneratePlan;
+  run: () => Promise<RegenerateResult>;
+}): Promise<RequeueOutcome> {
+  try {
+    const result = await job.run();
+    return result.alreadyRunning
+      ? { name: job.name, kind: "already-running" }
+      : { name: job.name, kind: "queued", work: queuedWork(job.plan, result) };
+  } catch (e) {
+    if (isAlreadyRunning(e)) return { name: job.name, kind: "already-running" };
+    return { name: job.name, kind: "failed", reason: e instanceof Error ? e.message : "could not queue the work" };
+  }
 }
 
-/** The confirm dialog for each kind of requeue, with the estimated paid calls. */
+/** The confirm dialog for each kind of requeue, with the paid calls it will run. */
 function ActionDialog({
   action,
   pending,
@@ -243,19 +275,19 @@ function ActionDialog({
         title={
           action.locales.length === 1 ? `Retry failed: ${action.locales[0].englishName}` : "Retry failed languages"
         }
-        what={action.locales.map((l) => `${l.englishName}: ${retryUnitsLine(l)}`)}
-        cost={`up to ${describePlan(plan)}`}
+        what={action.locales.map((l) => `${l.englishName}: ${describeOutstanding(l)}`)}
+        cost={describePlan(plan)}
         notes={[
-          "Only units that failed or are out of date are redone. Ready units are not touched and not charged, and finished text of a failed unit is kept (only its narration runs again).",
-          "The backend works in the background; the exact calls are shown once it is queued.",
+          "Everything that is not ready runs: failed units are redone, and units the language never reached are translated and narrated for the first time.",
+          "Ready units are not touched and not charged. A failed unit keeps its finished text (only its narration runs again).",
         ]}
         confirmLabel="Retry failed"
       />
     );
   }
+  const plan = actionPlan(action);
   if (action.kind === "locale") {
     const l = action.locale;
-    const plan = planRegenerate(l, l.units);
     return (
       <ConfirmSpendDialog
         {...common}
@@ -272,16 +304,20 @@ function ActionDialog({
     );
   }
   const { locale, unit, label, what } = action;
-  const plan = planRegenerate(locale, [unit], what);
-  const part = what.text ? "text" : "narration";
+  const others = plan.units - 1;
   return (
     <ConfirmSpendDialog
       {...common}
-      title={`Regenerate ${part}: ${label}`}
+      title={`Regenerate ${what.text ? "text" : "narration"}: ${label}`}
       what={[
         what.text
           ? `${label} in ${locale.englishName}: translated again${unit.voiced ? " and narrated again" : ""}.`
           : `${label} in ${locale.englishName}: narrated again from its current translation.`,
+        ...(others > 0
+          ? [
+              `${locale.englishName} did not finish, so its ${others} other unfinished unit${others === 1 ? " runs" : "s run"} too.`,
+            ]
+          : []),
       ]}
       cost={describePlan(plan)}
       notes={[
@@ -294,13 +330,21 @@ function ActionDialog({
   );
 }
 
-function retryUnitsLine(l: EditionLocale): string {
-  const n = retryUnits(l).length;
-  const p = localeProgress(l);
-  return n > 0 ? `${n} of ${p.total} units to redo` : "the language itself is requeued (no unit to redo)";
-}
-
 function EditionsUnavailable({ error, onRefresh }: { error: unknown; onRefresh: () => void }) {
+  const environment = useEnvironmentStore((s) => s.environment);
+  if (isEditionsRouteMissing(error)) {
+    return (
+      <div className="flex items-start gap-3 rounded-md border border-dashed p-5 text-sm">
+        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
+        <div className="space-y-1">
+          <p className="font-medium">Languages are not available on {environment.toUpperCase()}.</p>
+          <p className="text-muted-foreground">
+            This environment&apos;s backend does not have the language editions yet. The Source tab works as before.
+          </p>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="space-y-4 rounded-md border p-5">
       <div className="flex items-start gap-3">
@@ -347,8 +391,11 @@ function LocaleList({
                 <span className="min-w-0 truncate text-sm font-medium">
                   {l.englishName}
                   <span
-                    dir={isRtl(l.code) ? "rtl" : "ltr"}
-                    className={cn("ml-1.5 text-xs font-normal text-muted-foreground", isRtl(l.code) && "font-naskh")}
+                    dir={l.readingDirection}
+                    className={cn(
+                      "ml-1.5 text-xs font-normal text-muted-foreground",
+                      l.readingDirection === "rtl" && "font-naskh",
+                    )}
                   >
                     {l.nativeName}
                   </span>
@@ -358,13 +405,20 @@ function LocaleList({
                 </Badge>
               </div>
               <div className="mt-1.5 flex items-center gap-2">
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                <div
+                  role="progressbar"
+                  aria-label={`${p.ready} of ${p.total} units ready`}
+                  aria-valuemin={0}
+                  aria-valuemax={p.total}
+                  aria-valuenow={p.ready}
+                  className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted"
+                >
                   <div
                     className={cn("h-full", l.status === "failed" ? "bg-destructive" : "bg-primary")}
                     style={{ width: `${pct}%` }}
                   />
                 </div>
-                <span className="text-xs tabular-nums text-muted-foreground">
+                <span aria-hidden className="text-xs tabular-nums text-muted-foreground">
                   {p.ready}/{p.total}
                 </span>
               </div>
@@ -381,6 +435,7 @@ function LocalePane({
   locale,
   english,
   source,
+  spelling,
   player,
   busy,
   onAction,
@@ -388,6 +443,7 @@ function LocalePane({
   locale: EditionLocale;
   english: EditionLocale | null;
   source: ReaderSourceContent;
+  spelling: Spelling;
   player: NarrationPlayer;
   busy: boolean;
   onAction: OnAction;
@@ -397,7 +453,8 @@ function LocalePane({
   const progress = localeProgress(locale);
   const badge = STATUS_BADGE[locale.status];
   const isSource = locale.code === "en";
-  const rtl = isRtl(locale.code);
+  const rtl = locale.readingDirection === "rtl";
+  const working = isWorking(locale);
 
   return (
     <section className="min-w-0 rounded-md border">
@@ -406,7 +463,7 @@ function LocalePane({
           <h3 className="text-base font-semibold">
             {locale.englishName}
             <span
-              dir={rtl ? "rtl" : "ltr"}
+              dir={locale.readingDirection}
               className={cn("ml-2 text-sm font-normal text-muted-foreground", rtl && "font-naskh")}
             >
               {locale.nativeName}
@@ -415,33 +472,40 @@ function LocalePane({
           <Badge variant={badge.variant}>{badge.label}</Badge>
           <span className="text-xs tabular-nums text-muted-foreground">
             {progress.ready}/{progress.total} units
-            {progress.pending > 0 && ` · ${progress.pending} waiting`}
             {progress.failed > 0 && ` · ${progress.failed} failed`}
+            {progress.unfinished > 0 && ` · ${progress.unfinished} ${working ? "waiting" : "not finished"}`}
           </span>
           <span className="text-xs text-muted-foreground">
             {isSource ? "Source language (narrated, not translated)" : rtl ? "Right to left" : "Left to right"}
           </span>
-          <div className="ml-auto flex items-center gap-2">
-            {isRetryable(locale) && (
+          {working ? (
+            // No regenerate while the worker has the language: a second requeue would pay for the same work twice.
+            <p role="status" className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Working, this updates by itself
+            </p>
+          ) : (
+            <div className="ml-auto flex items-center gap-2">
+              {isRetryable(locale) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => onAction({ kind: "retry", locales: [locale] })}
+                >
+                  <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Retry failed
+                </Button>
+              )}
               <Button
                 type="button"
                 size="sm"
+                variant="outline"
                 disabled={busy}
-                onClick={() => onAction({ kind: "retry", locales: [locale] })}
+                onClick={() => onAction({ kind: "locale", locale })}
               >
-                <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Retry failed
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Regenerate language
               </Button>
-            )}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => onAction({ kind: "locale", locale })}
-            >
-              <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Regenerate language
-            </Button>
-          </div>
+            </div>
+          )}
         </div>
         {locale.status === "failed" && (
           <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs">
@@ -475,8 +539,9 @@ function LocalePane({
             row={row}
             enRow={enRows?.[i] ?? null}
             locale={locale}
+            spelling={spelling}
             player={player}
-            busy={busy}
+            locked={busy || working}
             onAction={onAction}
           />
         ))}
@@ -489,44 +554,49 @@ function PageRow({
   row,
   enRow,
   locale,
+  spelling,
   player,
-  busy,
+  locked,
   onAction,
 }: {
   row: EditionRow;
   enRow: EditionRow | null;
   locale: EditionLocale;
+  spelling: Spelling;
   player: NarrationPlayer;
-  busy: boolean;
+  /** true: a requeue is being sent or the worker has the language, so nothing here can be regenerated. */
+  locked: boolean;
   onAction: OnAction;
 }) {
-  const rtl = isRtl(locale.code);
   const unit = row.main;
   const playKey = `${locale.code}:${row.key}`;
   const audioUrl = unit?.audioUrl ? resolveAudioUrl(unit.audioUrl) : null;
   const isPlaying = player.playingKey === playKey;
-  const activeId = isPlaying && unit ? activeWordId(unit.cues, player.positionMs) : null;
-  const englishText = renderEnglish(row.sourceMain, enRow?.main ?? null);
+  const english = (text: string | null, voicedAs: EditionUnit["words"] = {}) =>
+    renderUnitText(text, voicedAs, spelling);
+  const text = { locale, spelling };
 
   return (
     <li className="grid grid-cols-[84px_minmax(0,1fr)_minmax(0,1fr)_132px] items-start gap-x-4 px-3 py-3">
       <div className="pt-0.5 text-xs font-medium text-muted-foreground">{row.label}</div>
 
       <div className="space-y-1.5 text-sm">
-        <p>{englishText || <span className="text-muted-foreground">(empty)</span>}</p>
-        {row.sourceAlt && <p className="text-xs italic text-muted-foreground">Picture: {row.sourceAlt}</p>}
+        <p>
+          {english(row.sourceMain, enRow?.main?.words) || <span className="text-muted-foreground">(empty)</span>}
+        </p>
+        {row.sourceAlt && <p className="text-xs italic text-muted-foreground">Picture: {english(row.sourceAlt)}</p>}
         {row.sourceChoices.map((c, j) => (
           <p key={j} className="text-xs text-muted-foreground">
-            {j + 1}. {c}
+            {j + 1}. {english(c)}
           </p>
         ))}
       </div>
 
       <div className="min-w-0 space-y-1.5">
-        <UnitText unit={unit} rtl={rtl} code={locale.code} activeId={activeId} />
-        {row.alt && <UnitText unit={row.alt} rtl={rtl} code={locale.code} small label="Picture" />}
+        <UnitText {...text} unit={unit} narration={{ player, playing: isPlaying }} />
+        {row.alt && <UnitText {...text} unit={row.alt} small label="Picture" />}
         {row.choices.map((c, j) => (
-          <UnitText key={c.id} unit={c} rtl={rtl} code={locale.code} small number={j + 1} />
+          <UnitText key={c.id} {...text} unit={c} small number={j + 1} />
         ))}
       </div>
 
@@ -554,7 +624,7 @@ function PageRow({
         ) : (
           <span className="text-xs text-muted-foreground">not narrated</span>
         )}
-        <RowActions unit={unit} locale={locale} label={row.label} busy={busy} onAction={onAction} />
+        <RowActions unit={unit} locale={locale} label={row.label} locked={locked} onAction={onAction} />
       </div>
     </li>
   );
@@ -565,17 +635,18 @@ function RowActions({
   unit,
   locale,
   label,
-  busy,
+  locked,
   onAction,
 }: {
   unit: EditionUnit | null;
   locale: EditionLocale;
   label: string;
-  busy: boolean;
+  locked: boolean;
   onAction: OnAction;
 }) {
   if (!unit) return null;
   const ask = (what: RegenerateWhat) => onAction({ kind: "unit", locale, unit, label, what });
+  const workingTitle = isWorking(locale) ? WORKING_TITLE : undefined;
   return (
     <div className="flex gap-1">
       <Button
@@ -583,7 +654,8 @@ function RowActions({
         size="sm"
         variant="ghost"
         className="h-6 px-2 text-xs"
-        disabled={busy}
+        disabled={locked}
+        title={workingTitle}
         aria-label={`Regenerate text for ${label} in ${locale.englishName}`}
         onClick={() => ask({ text: true, audio: unit.voiced })}
       >
@@ -595,8 +667,8 @@ function RowActions({
           size="sm"
           variant="ghost"
           className="h-6 px-2 text-xs"
-          disabled={busy || !unit.text}
-          title={unit.text ? undefined : "Nothing to narrate yet"}
+          disabled={locked || !unit.text}
+          title={workingTitle ?? (unit.text ? undefined : "Nothing to narrate yet")}
           aria-label={`Regenerate audio for ${label} in ${locale.englishName}`}
           onClick={() => ask({ text: false, audio: true })}
         >
@@ -607,43 +679,39 @@ function RowActions({
   );
 }
 
-function renderEnglish(sourceText: string | null, en: EditionUnit | null): string {
-  if (!sourceText) return "";
-  const spelling = (id: string) => en?.words[id];
-  return displayStoryText(sourceText, (id) => spelling(id) ?? "[word]");
-}
-
 function UnitText({
   unit,
-  rtl,
-  code,
-  activeId,
+  locale,
+  spelling,
+  narration,
   small,
   label,
   number,
 }: {
   unit: EditionUnit | null;
-  rtl: boolean;
-  code: string;
-  activeId?: string | null;
+  locale: EditionLocale;
+  spelling: Spelling;
+  /** The row's narrated text: its words are highlighted while its clip plays. */
+  narration?: { player: NarrationPlayer; playing: boolean };
   small?: boolean;
   label?: string;
   number?: number;
 }) {
   if (!unit) return <p className="text-xs text-muted-foreground">Not generated</p>;
   const failed = unit.status === "failed";
-  const waiting = unit.status === "pending" || unit.status === "missing";
+  const note = unitNote(locale, unit);
   if (!unit.text) {
     return (
       <div className="space-y-0.5 text-xs">
         <Badge variant={failed ? "destructive" : "secondary"} className="font-normal">
-          {failed ? "Failed" : waiting ? "Waiting" : STATUS_BADGE[unit.status].label}
+          {failed ? "Failed" : (note ?? STATUS_BADGE[unit.status].label)}
         </Badge>
         {failed && <p className="break-words text-destructive">{unit.error ?? "No reason was recorded."}</p>}
       </div>
     );
   }
-  const rendered = renderUnitText(unit);
+  const rtl = locale.readingDirection === "rtl";
+  const rendered = renderUnitText(unit.text, unit.words, spelling);
   return (
     <div className="space-y-0.5">
       {label && (
@@ -652,21 +720,35 @@ function UnitText({
         </span>
       )}
       <p
-        dir={rtl ? "rtl" : "ltr"}
-        className={cn(small ? "text-xs text-muted-foreground" : rtl ? "text-base" : "text-sm", scriptClass(code))}
+        dir={locale.readingDirection}
+        className={cn(small ? "text-xs text-muted-foreground" : rtl ? "text-base" : "text-sm", scriptClass(locale))}
       >
         {number && <bdi className="text-muted-foreground">{number}. </bdi>}
-        {activeId !== undefined && unit.voiced
-          ? wordPieces(rendered).map((w) => (
-              <React.Fragment key={w.id}>
-                <span className={cn("rounded-sm", activeId === w.id && "bg-amber-200 text-foreground")}>{w.text}</span>
-                {w.space}
-              </React.Fragment>
-            ))
-          : rendered}
+        {narration && unit.voiced ? <NarratedWords text={rendered} cues={unit.cues} {...narration} /> : rendered}
       </p>
       {failed && <p className="break-words text-xs text-destructive">{unit.error ?? "No reason was recorded."}</p>}
-      {unit.status === "pending" && <p className="text-xs text-muted-foreground">Being redone</p>}
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
     </div>
   );
+}
+
+/** A narrated text word by word; the only part of the view that follows the playhead. */
+function NarratedWords({
+  text,
+  cues,
+  player,
+  playing,
+}: {
+  text: string;
+  cues: EditionUnit["cues"];
+  player: NarrationPlayer;
+  playing: boolean;
+}) {
+  const activeId = useActiveWord(player, playing, cues);
+  return wordPieces(text).map((w) => (
+    <React.Fragment key={w.id}>
+      <span className={cn("rounded-sm", activeId === w.id && "bg-amber-200 text-foreground")}>{w.text}</span>
+      {w.space}
+    </React.Fragment>
+  ));
 }

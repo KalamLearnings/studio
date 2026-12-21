@@ -82,6 +82,13 @@ export interface BackendCapabilities {
    * Translations review page says the backend has none yet and makes no request.
    */
   translationReview: boolean;
+  /**
+   * The storybook cover picture: the books function's
+   * `/books/admin/:bookId/cover` routes and the `book_covers` table (backend
+   * `dev` only), with the pictures uploaded through the asset registry. Off:
+   * the book editor has no Cover tab and makes no request.
+   */
+  bookCover: boolean;
 }
 
 /** Backend `main` (PROD today): only the shapes the v1 app reads. */
@@ -95,6 +102,7 @@ export const LEGACY: Readonly<BackendCapabilities> = Object.freeze({
   assetRegistry: false,
   filmLineTakes: false,
   translationReview: false,
+  bookCover: false,
 });
 
 /** Backend `dev`: the content model. */
@@ -108,6 +116,7 @@ export const CONTENT_MODEL: Readonly<BackendCapabilities> = Object.freeze({
   assetRegistry: true,
   filmLineTakes: true,
   translationReview: true,
+  bookCover: true,
 });
 
 /**

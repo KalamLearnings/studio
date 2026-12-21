@@ -19,6 +19,8 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { CoverImageField } from "@/components/books-games/CoverImageField";
 import { PagesManager } from "@/components/books-games/PagesManager";
 import { ReaderTab } from "@/components/books-games/ReaderTab";
+import { BookCoverSection } from "@/components/books-games/BookCoverSection";
+import { useBackendCapabilities } from "@/lib/backend/useBackendCapabilities";
 import {
   AvailabilityManager,
   type NewAvailabilityInput,
@@ -85,6 +87,9 @@ export default function BookEditorPage() {
   // matters if the book still has legacy pages.
   const hasReader = pageCounts.reader !== null;
   const legacyIsEmpty = pageCounts.legacy === 0;
+
+  // The cover picture needs the backend's cover routes and the asset registry (backend `dev`).
+  const { bookCover } = useBackendCapabilities();
 
   const createMutation = useCreateBook();
   const updateMutation = useUpdateBook();
@@ -233,6 +238,11 @@ export default function BookEditorPage() {
       <Tabs defaultValue="details">
         <TabsList>
           <TabsTrigger value="details">Details</TabsTrigger>
+          {bookCover && (
+            <TabsTrigger value="cover" disabled={isNew}>
+              Cover
+            </TabsTrigger>
+          )}
           <TabsTrigger value="reader" disabled={isNew}>
             Reader (v2){hasReader && ` · ${pageCounts.reader}`}
           </TabsTrigger>
@@ -329,7 +339,7 @@ export default function BookEditorPage() {
                 value={form.cover_image_url}
                 onChange={(url) => update("cover_image_url", url)}
                 aspectClassName="aspect-[3/4]"
-                label="Cover Image"
+                label={bookCover ? "Cover Image (v1 app and shop)" : "Cover Image"}
               />
 
               <div className="grid grid-cols-2 gap-4">
@@ -379,6 +389,13 @@ export default function BookEditorPage() {
             </div>
           </div>
         </TabsContent>
+
+        {/* COVER PICTURE (the reader's full front face) */}
+        {bookCover && (
+          <TabsContent value="cover" className="pt-4">
+            {!isNew && <BookCoverSection bookId={bookId} bookTitle={form.title} />}
+          </TabsContent>
+        )}
 
         {/* PAGES */}
         <TabsContent value="pages" className="pt-4">

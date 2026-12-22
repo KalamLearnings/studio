@@ -62,9 +62,12 @@ export interface BackendCapabilities {
   /**
    * The asset registry (CM-B5): the `assets` table and the `assets` edge
    * function that library uploads, edits, replaces, status changes, labels
-   * and letter-sound flags go through (CM-S4). Off (PROD has neither): Studio
-   * writes the library itself as before CM-S4 (`lib/services/legacyLibrary.ts`:
-   * a storage upload plus an `audio_assets` row; images are storage files);
+   * and letter-sound flags go through (CM-S4), together with the routes the
+   * library is read through (`GET /assets`, `/assets/library/audio`,
+   * `/assets/library/files`) and `POST /tts/clips`. On: Studio reads and
+   * writes no table and no bucket itself. Off (PROD has none of these):
+   * Studio works on the library itself as before CM-S4
+   * (`lib/services/legacyLibrary.ts`, the only file with direct access);
    * labels, status changes, flags and image edits are not available.
    */
   assetRegistry: boolean;

@@ -1,40 +1,43 @@
 /**
  * Image library service.
  *
- * Lists the `assets` registry's images (staff read) together with the legacy
- * files under `assets/<category>/` in the `curriculum-images` bucket that are
- * not registered yet. Uploads, replaces, status changes and edits of the
- * display name, category and tags go through the backend (`assets`
- * function, CM-B5), which names paths and writes the registry. Studio never
- * writes, moves or deletes image files or registry rows itself (D8, D9; CM-S4).
+ * Lists the `assets` registry's images together with the files under
+ * `assets/<category>/` in the `curriculum-images` bucket that were stored
+ * before the registry and are not registered yet. Where the backend has the
+ * registry (`assetRegistry`, DEV) both lists are read from it (`GET /assets`,
+ * `GET /assets/library/files`), and uploads, replaces, status changes and
+ * edits of the display name, category and tags go through it too (`assets`
+ * function, CM-B5), which names paths and writes the registry. Studio then
+ * reads and writes no bucket and no table itself (D8, D9; CM-S4).
  *
- * Where the backend has no registry (`assetRegistry` off, PROD), an upload
- * stores the file under `assets/<category>/` itself (`legacyLibrary.ts`), and
- * edits, replaces and status changes are not available (every image is
- * unregistered there, so the screens disable them).
+ * Where the backend has no registry (PROD), the files are listed and an
+ * upload is stored through `lib/services/legacyLibrary.ts`, and edits,
+ * replaces and status changes are not available (every image is unregistered
+ * there, so the screens disable them).
  */
 
-import { createClient } from '@/lib/supabase/client';
 import type { Asset, AssetCategory, AssetUploadData } from '@/lib/types/assets';
 import { ASSET_CATEGORIES } from '@/lib/types/assets';
 import type { PersonStatus, RegistryAsset, StatusFilter } from '@/lib/types/assetRegistry';
 import { compressImage } from '@/lib/utils/imageUpload';
 import { currentBackendCapabilities } from '@/lib/backend/useBackendCapabilities';
-import { notOnThisBackend, uploadLegacyImage } from '@/lib/services/legacyLibrary';
 import {
+  IMAGE_BUCKET,
+  listLegacyFolder,
+  notOnThisBackend,
+  uploadLegacyImage,
+} from '@/lib/services/legacyLibrary';
+import {
+  listLegacyLibraryFiles,
   replaceRegistryAsset,
   setRegistryAssetStatus,
   updateRegistryAssetLibrary,
   uploadLibraryAsset,
+  type LibraryFile,
 } from '@/lib/api/assets';
-import {
-  listRegistryEntries,
-  registryPublicUrl,
-  type RegistryEntry,
-} from '@/lib/services/assetRegistryService';
+import { listAllRegistryAssets } from '@/lib/api/assetSearch';
 import { describeLabel, matchesStatusFilter } from '@/lib/assets/label';
 
-const BUCKET_NAME = 'curriculum-images';
 const ASSETS_FOLDER = 'assets';
 
 export interface AssetFilters {
@@ -46,29 +49,32 @@ export interface AssetFilters {
 }
 
 /**
- * Fetches the image library: registered images plus legacy files not yet in
+ * Fetches the image library: registered images plus the files not yet in
  * the registry, newest first, with optional filtering.
  */
 export async function getAssets(filters?: AssetFilters): Promise<Asset[]> {
-  const [legacy, registered] = await Promise.all([
-    listLegacyFiles(filters?.category),
-    listRegistryEntries('image'),
+  const registry = currentBackendCapabilities().assetRegistry;
+  const [files, registered] = await Promise.all([
+    registry ? listLegacyLibraryFiles('image') : listLegacyImageFiles(filters?.category),
+    registry ? listAllRegistryAssets('image') : Promise.resolve([]),
   ]);
 
-  const byPath = new Map<string, RegistryEntry>();
+  const byPath = new Map<string, RegistryAsset>();
   for (const entry of registered) {
-    if (entry.bucket === BUCKET_NAME) byPath.set(entry.path, entry);
+    if (entry.bucket === IMAGE_BUCKET) byPath.set(entry.path, entry);
   }
 
-  // A legacy file that the registry knows shows as the registered asset,
+  // A stored file that the registry knows shows as the registered asset,
   // keeping its folder category and file-name display name.
-  const merged: Asset[] = legacy.map((asset) => {
-    const entry = byPath.get(asset.id);
-    if (!entry) return asset;
-    byPath.delete(asset.id);
-    return withRegistryEntry(asset, entry);
-  });
-  byPath.forEach((entry) => merged.push(registeredOnlyAsset(entry)));
+  const merged: Asset[] = [];
+  for (const file of files) {
+    const asset = fileToAsset(file);
+    if (!asset) continue;
+    const entry = byPath.get(file.path);
+    if (entry) byPath.delete(file.path);
+    merged.push(entry ? withRegistryEntry(asset, entry) : asset);
+  }
+  byPath.forEach((entry) => merged.push(assetFromRegistry(entry)));
 
   merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
@@ -85,32 +91,20 @@ export async function getAssets(filters?: AssetFilters): Promise<Asset[]> {
   );
 }
 
-/** The legacy files under `assets/<category>/` (one category, or all). */
-async function listLegacyFiles(category?: AssetCategory): Promise<Asset[]> {
-  const supabase = createClient();
+/** PROD: the files under `assets/<category>/`, read from the bucket (one category, or all). */
+async function listLegacyImageFiles(category?: AssetCategory): Promise<LibraryFile[]> {
   // Derived from ASSET_CATEGORIES so adding a category needs one edit, not three
   const categories = category ? [category] : (Object.keys(ASSET_CATEGORIES) as AssetCategory[]);
-
   const results = await Promise.all(
     categories.map(async (cat) => {
-      const folderPath = `${ASSETS_FOLDER}/${cat}`;
-      const { data: files, error } = await supabase.storage
-        .from(BUCKET_NAME)
-        .list(folderPath, {
-          limit: 1000,
-          sortBy: { column: 'created_at', order: 'desc' },
-        });
-
-      if (error) {
-        if (category) {
-          console.error('Error fetching assets:', error);
-          throw new Error(`Failed to fetch assets: ${error.message}`);
-        }
+      try {
+        return await listLegacyFolder(IMAGE_BUCKET, `${ASSETS_FOLDER}/${cat}`);
+      } catch (error) {
+        // One named category that cannot be read is an error; one of many is skipped.
+        if (category) throw error;
         console.warn(`Error fetching assets from ${cat}:`, error);
         return [];
       }
-
-      return files ? convertFilesToAssets(files, cat, supabase) : [];
     })
   );
   return results.flat();
@@ -121,14 +115,42 @@ function imageCategory(value: string | null): AssetCategory | null {
   return value && value in ASSET_CATEGORIES ? (value as AssetCategory) : null;
 }
 
-function withRegistryEntry(asset: Asset, entry: RegistryEntry): Asset {
+/** The library folder category of a file directly in `assets/<category>/`, else null. */
+function categoryOfPath(path: string): AssetCategory | null {
+  const parts = path.split('/');
+  return parts.length === 3 && parts[0] === ASSETS_FOLDER ? imageCategory(parts[1]) : null;
+}
+
+/** A stored file as a library entry; null when it is not in a category folder. */
+function fileToAsset(file: LibraryFile): Asset | null {
+  const category = categoryOfPath(file.path);
+  if (!category) return null;
+  const name = file.path.split('/').pop() ?? file.path;
+  const now = new Date().toISOString();
+  return {
+    id: file.path,
+    registryId: null,
+    name,
+    displayName: extractDisplayNameFromFilename(name),
+    url: file.url,
+    category,
+    status: null,
+    label: null,
+    tags: extractTagsFromFilename(name),
+    createdAt: file.createdAt || now,
+    updatedAt: file.updatedAt || now,
+    fileSize: file.bytes ?? undefined,
+  };
+}
+
+function withRegistryEntry(asset: Asset, entry: RegistryAsset): Asset {
   return {
     ...asset,
     id: entry.id,
     registryId: entry.id,
-    displayName: entry.displayName ?? asset.displayName,
-    category: imageCategory(entry.category) ?? asset.category,
-    tags: entry.tags.length > 0 ? entry.tags : asset.tags,
+    displayName: entry.library.displayName ?? asset.displayName,
+    category: imageCategory(entry.library.category) ?? asset.category,
+    tags: entry.library.tags.length > 0 ? entry.library.tags : asset.tags,
     status: entry.status,
     label: entry.label,
     fileSize: entry.bytes,
@@ -137,93 +159,25 @@ function withRegistryEntry(asset: Asset, entry: RegistryEntry): Asset {
   };
 }
 
-/** The legacy folder category of a path (`assets/<category>/...`), else null. */
-function categoryOfPath(path: string): AssetCategory | null {
-  const [folder, cat] = path.split('/');
-  return folder === ASSETS_FOLDER && !!cat && cat in ASSET_CATEGORIES ? (cat as AssetCategory) : null;
-}
-
-/** A registered image (backend-named path), named and filed by its library fields. */
-function registeredOnlyAsset(entry: RegistryEntry): Asset {
+/** The library entry of a registered image (backend-named path), named and filed by its library fields. */
+export function assetFromRegistry(entry: RegistryAsset): Asset {
   const name = entry.path.split('/').pop() ?? entry.path;
   return {
     id: entry.id,
     registryId: entry.id,
     name,
-    displayName: entry.displayName ?? describeLabel(entry.label) ?? 'Unlabelled image',
-    url: registryPublicUrl(entry),
-    category: imageCategory(entry.category) ?? categoryOfPath(entry.path),
+    displayName: entry.library.displayName ?? describeLabel(entry.label) ?? 'Unlabelled image',
+    url: entry.url,
+    category: imageCategory(entry.library.category) ?? categoryOfPath(entry.path),
     status: entry.status,
     label: entry.label,
-    tags: entry.tags,
+    tags: entry.library.tags,
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
     fileSize: entry.bytes,
     dimensions:
       entry.width && entry.height ? { width: entry.width, height: entry.height } : undefined,
   };
-}
-
-/** The library entry for an image the backend just registered. */
-export function assetFromRegistry(asset: RegistryAsset): Asset {
-  return registeredOnlyAsset({
-    id: asset.id,
-    bucket: asset.bucket,
-    path: asset.path,
-    media: asset.media,
-    mime: asset.mime,
-    bytes: asset.bytes,
-    width: asset.width,
-    height: asset.height,
-    durationMs: asset.durationMs,
-    status: asset.status,
-    supersededBy: asset.supersededBy,
-    displayName: asset.library.displayName,
-    category: asset.library.category,
-    tags: asset.library.tags,
-    label: asset.label,
-    createdAt: asset.createdAt,
-    updatedAt: asset.updatedAt,
-  });
-}
-
-/**
- * Helper: Convert storage files to Asset objects
- */
-function convertFilesToAssets(
-  files: any[],
-  category: AssetCategory,
-  supabase: any
-): Asset[] {
-  return files
-    .filter(file => {
-      // Skip folders and hidden files
-      const isHidden = file.name.startsWith('.');
-      const isEmpty = !file.name || file.name.length === 0;
-      return !isHidden && !isEmpty;
-    })
-    .map(file => {
-      const filePath = `${ASSETS_FOLDER}/${category}/${file.name}`;
-
-      const { data: { publicUrl } } = supabase.storage
-        .from(BUCKET_NAME)
-        .getPublicUrl(filePath);
-
-      return {
-        id: filePath,
-        registryId: null,
-        name: file.name,
-        displayName: extractDisplayNameFromFilename(file.name),
-        url: publicUrl,
-        category,
-        status: null,
-        label: null,
-        tags: extractTagsFromFilename(file.name),
-        createdAt: file.created_at || new Date().toISOString(),
-        updatedAt: file.updated_at || new Date().toISOString(),
-        fileSize: file.metadata?.size,
-      };
-    });
 }
 
 /**

@@ -32,3 +32,17 @@ export function searchAssets(query: AssetSearchQuery): Promise<AssetSearchPage> 
 
 /** The statuses a picture may be linked with (`ASSET_NOT_LINKABLE` otherwise). */
 export const LINKABLE_PICTURE_STATUSES: readonly AssetStatus[] = ['active', 'quarantined'];
+
+const PAGE = 200;
+
+/** Every registry asset of one medium, newest first (reads `GET /assets` page by page). */
+export async function listAllRegistryAssets(media: AssetMedia): Promise<RegistryAsset[]> {
+  const assets: RegistryAsset[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: AssetSearchPage = await searchAssets({ media, limit: PAGE, cursor });
+    assets.push(...page.items);
+    cursor = page.next_cursor;
+  } while (cursor);
+  return assets;
+}

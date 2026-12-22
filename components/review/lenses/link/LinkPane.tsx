@@ -21,7 +21,7 @@ import { approveLink, showAgainLink, skipLink } from "@/lib/review/actions/links
 import { canDecide } from "@/lib/review/inbox";
 import { defaultMeaningName, planFamilyProposal, planPictureProposal, type MeaningName } from "@/lib/review/linkPlans";
 import { FAMILY_LINK_TEXT, humaniseSlug, PICTURE_LINK_TEXT, type LinkItem } from "@/lib/review/normalise/links";
-import { registryPublicUrl } from "@/lib/services/assetRegistryService";
+import { publicFileUrl } from "@/lib/utils/publicFileUrl";
 import { slugFromText } from "@/lib/words/family";
 import { cn } from "@/lib/utils";
 import { usePaneCommands } from "../../commands";
@@ -225,7 +225,7 @@ function FamilyLinkPane(props: PaneProps & { item: LinkItem; proposal: FamilyPro
 function pictureUrl(p: PictureProposal): string | null {
   if (p.url) return p.url;
   try {
-    return registryPublicUrl({ bucket: "curriculum-images", path: p.path });
+    return publicFileUrl("curriculum-images", p.path);
   } catch {
     return null;
   }

@@ -18,7 +18,7 @@ import { useDraftCache } from "@/lib/hooks/useContentDrafts";
 import { approveDraft } from "@/lib/review/actions/contentDrafts";
 import { defaultFamilyId, defaultLabelName, planLabelDraft } from "@/lib/review/draftPlans";
 import { LABEL_DRAFT_TEXT, type LabelItem } from "@/lib/review/normalise/drafts";
-import { registryPublicUrl } from "@/lib/services/assetRegistryService";
+import { publicFileUrl } from "@/lib/utils/publicFileUrl";
 import type { ConceptName } from "@/lib/types/wordFamilies";
 import { ShowConnections } from "../../context/ShowConnections";
 import { Hero, PaneFrame } from "../../PaneFrame";
@@ -37,7 +37,7 @@ function pictureUrl(d: PictureLabelDraft): string | null {
   if (d.url) return d.url;
   if (!d.path) return null;
   try {
-    return registryPublicUrl({ bucket: "curriculum-images", path: d.path });
+    return publicFileUrl("curriculum-images", d.path);
   } catch {
     return null;
   }

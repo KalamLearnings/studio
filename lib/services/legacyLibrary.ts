@@ -1,29 +1,39 @@
 /**
- * Library writes for a backend without the asset registry (PROD today).
+ * The library on a backend without the asset registry (PROD today). This is
+ * the ONLY file in Studio that reads or writes a table or a bucket itself;
+ * everything else goes through the backend (`lib/api`).
  *
- * The PRODUCTION backend has no `assets` edge function and no `assets` table
- * (`assetRegistry` off in `lib/backend/capabilities.ts`), so Studio writes the
- * library itself as it did before CM-S4 (2f3a7a2):
- * - audio: a file in `curriculum-audio/audio/<category>/` plus its
- *   `audio_assets` row; an edit updates the row; a replace overwrites the file
- *   at the same path (so every activity that plays it gets the new clip) and
- *   updates the row;
- * - images: a file in `curriculum-images/assets/<category>/` (no table).
+ * The PRODUCTION backend has no `assets` edge function, no `assets` table and
+ * no `/tts/clips` route (`assetRegistry` off in `lib/backend/capabilities.ts`),
+ * so there Studio works on the library itself as it did before CM-S4 (2f3a7a2):
+ * - audio: the `audio_assets` rows are read from the table; a new clip is a
+ *   file in `curriculum-audio/audio/<category>/` plus its row; an edit updates
+ *   the row; a replace overwrites the file at the same path (so every activity
+ *   that plays it gets the new clip) and updates the row;
+ * - images: files in `curriculum-images/assets/<category>/` (no table),
+ *   listed from the bucket;
+ * - animations: files in `curriculum-animations/activities/`;
+ * - spoken clips kept by URL (conditional audio, book narration): a file in
+ *   `curriculum-audio`.
  *
- * PROD's policies (checked 2026-11-25): staff may INSERT into both buckets,
+ * PROD's policies (checked 2026-11-25): staff may INSERT into the buckets,
  * UPDATE `curriculum-audio` objects, and INSERT/UPDATE `audio_assets`. No
- * one may delete from either bucket or update `curriculum-images` objects, so
+ * one may delete from a bucket or update `curriculum-images` objects, so
  * image edits and replaces cannot be done here, and a file whose row was not
  * saved cannot be removed: that partial failure is reported, never hidden.
  *
- * RELEASE CHECKLIST: delete this file with `lib/backend/capabilities.ts`.
+ * RELEASE CHECKLIST: delete this file with `lib/backend/capabilities.ts`, once
+ * the production backend has the library routes (backend `dev` released to
+ * `main`). The database cannot be locked to staff tokens before that.
  */
 
 import { createClient } from '@/lib/supabase/client';
+import { publicFileUrl } from '@/lib/utils/publicFileUrl';
 import type { AudioCategory } from '@/lib/types/audio';
 
 export const AUDIO_BUCKET = 'curriculum-audio';
 export const IMAGE_BUCKET = 'curriculum-images';
+export const ANIMATION_BUCKET = 'curriculum-animations';
 
 /** An `audio_assets` row (PROD and DEV have the same columns). */
 export interface AudioAssetRow {
@@ -237,8 +247,78 @@ export async function uploadLegacyImage(
     .from(IMAGE_BUCKET)
     .upload(path, file, { cacheControl: '31536000', upsert: false, contentType: file.type || undefined });
   if (error) throw new Error(`Failed to upload image: ${error.message}`);
-  const { data: { publicUrl } } = supabase.storage.from(IMAGE_BUCKET).getPublicUrl(path);
-  return { path, name, publicUrl };
+  return { path, name, publicUrl: publicFileUrl(IMAGE_BUCKET, path) };
+}
+
+/** The audio library's rows, newest first (one category, or all). */
+export async function listLegacyAudioRows(category?: AudioCategory): Promise<AudioAssetRow[]> {
+  const supabase = createClient();
+  let query = supabase.from('audio_assets').select('*').order('created_at', { ascending: false });
+  if (category) query = query.eq('category', category);
+  const { data, error } = await query;
+  if (error) throw new Error(`Failed to fetch audio assets: ${error.message}`);
+  return (data || []) as AudioAssetRow[];
+}
+
+/** A stored file as the library screens need it (the shape the backend's list answers). */
+export interface LegacyStoredFile {
+  bucket: string;
+  path: string;
+  url: string;
+  bytes: number | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+/** The files directly in one folder of a bucket, newest first; hidden files are left out. */
+export async function listLegacyFolder(bucket: string, folder: string): Promise<LegacyStoredFile[]> {
+  const supabase = createClient();
+  const { data, error } = await supabase.storage
+    .from(bucket)
+    .list(folder, { limit: 1000, sortBy: { column: 'created_at', order: 'desc' } });
+  if (error) throw new Error(`Failed to list ${bucket}/${folder}: ${error.message}`);
+  return (data ?? [])
+    .filter((file) => !!file.name && !file.name.startsWith('.') && file.id !== null)
+    .map((file) => {
+      const path = `${folder}/${file.name}`;
+      const size = (file.metadata as { size?: unknown } | null)?.size;
+      return {
+        bucket,
+        path,
+        url: publicFileUrl(bucket, path),
+        bytes: typeof size === 'number' ? size : null,
+        createdAt: file.created_at ?? null,
+        updatedAt: file.updated_at ?? null,
+      };
+    });
+}
+
+/** Stores a new Rive animation at `path` in the animations bucket. */
+export async function uploadLegacyAnimation(file: File, path: string): Promise<LegacyStoredFile> {
+  const supabase = createClient();
+  const { error } = await supabase.storage
+    .from(ANIMATION_BUCKET)
+    .upload(path, file, { cacheControl: '31536000', contentType: 'application/octet-stream', upsert: false });
+  if (error) throw new Error(`Upload failed: ${error.message}`);
+  const now = new Date().toISOString();
+  return {
+    bucket: ANIMATION_BUCKET,
+    path,
+    url: publicFileUrl(ANIMATION_BUCKET, path),
+    bytes: file.size,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** Stores a spoken clip at `path` in the audio bucket and answers its public URL. */
+export async function uploadLegacySpeech(bytes: Uint8Array, path: string, contentType: string): Promise<string> {
+  const supabase = createClient();
+  const { error } = await supabase.storage
+    .from(AUDIO_BUCKET)
+    .upload(path, bytes, { contentType, cacheControl: '60', upsert: false });
+  if (error) throw new Error(`Failed to upload audio: ${error.message}`);
+  return publicFileUrl(AUDIO_BUCKET, path);
 }
 
 /** The error for a library action the PRODUCTION backend cannot do yet. */

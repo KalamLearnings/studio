@@ -8,10 +8,11 @@
  * same id). Studio never names a path or writes these tables itself.
  *
  * The PRODUCTION backend has no `assets` function (`assetRegistry` off in
- * `lib/backend/capabilities.ts`): uploads, edits and replaces fall back in the
- * library services; the routes with no fallback (registry read, label, status,
- * letter-sound flags) answer "nothing" for reads and refuse writes here
- * instead of failing with a network error.
+ * `lib/backend/capabilities.ts`): library reads, uploads, edits and replaces
+ * fall back in the library services (`lib/services/legacyLibrary.ts`); the
+ * routes with no fallback (registry read, label, status, letter-sound flags)
+ * answer "nothing" for reads and refuse writes here instead of failing with a
+ * network error.
  */
 
 import { ApiError, fetchWithAuth } from './client';
@@ -22,6 +23,7 @@ import type { AssetCategory } from '@/lib/types/assets';
 import type { LetterFlagInput, LetterSoundFlag } from '@/lib/review/normalise/letters';
 import type {
   AssetLabel,
+  AssetMedia,
   AssetProvenance,
   PersonStatus,
   RegistryAsset,
@@ -189,6 +191,69 @@ export async function updateRegistryAssetLibrary(
     method: 'PUT',
     body: JSON.stringify(patch),
   });
+}
+
+// ---------------------------------------------------------------------------
+// Library reads. Studio reads no table and no bucket itself where the backend
+// has these routes; the production backend has none yet, so there the library
+// services read through `lib/services/legacyLibrary.ts`.
+// ---------------------------------------------------------------------------
+
+/** A clip of the audio library: its catalogue fields, its URL and its registry asset. */
+export interface AudioLibraryItem {
+  id: string;
+  name: string;
+  displayName: string;
+  storagePath: string;
+  url: string;
+  category: AudioCategory;
+  tags: string[];
+  durationMs: number | null;
+  fileSize: number | null;
+  mimeType: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+  /** Null when the clip is not in the registry yet. */
+  asset: RegistryAsset | null;
+}
+
+/** `GET /assets/library/audio?category=`: the audio library, newest first. */
+export async function listAudioLibrary(category?: AudioCategory): Promise<AudioLibraryItem[]> {
+  const query = category ? `?category=${encodeURIComponent(category)}` : '';
+  const res = await fetchWithAuth<{ items: AudioLibraryItem[] }>(`/assets/library/audio${query}`);
+  return res.items ?? [];
+}
+
+/** `GET /assets/library/audio/:assetId`; null when the library has no such clip. */
+export async function getAudioLibraryItem(id: string): Promise<AudioLibraryItem | null> {
+  try {
+    return await fetchWithAuth<AudioLibraryItem>(`/assets/library/audio/${encodeURIComponent(id)}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/** A stored library file that may have no registry row. */
+export interface LibraryFile {
+  bucket: string;
+  path: string;
+  url: string;
+  bytes: number | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+/**
+ * `GET /assets/library/files?media=`: the image or animation files stored
+ * before the registry named paths, newest first.
+ */
+export async function listLegacyLibraryFiles(
+  media: Extract<AssetMedia, 'image' | 'animation'>,
+): Promise<LibraryFile[]> {
+  const res = await fetchWithAuth<{ items: LibraryFile[] }>(`/assets/library/files?media=${media}`);
+  return res.items ?? [];
 }
 
 // ---------------------------------------------------------------------------

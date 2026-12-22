@@ -2,8 +2,8 @@
  * The asset registry (`assets`, content model CM-B5, decision D8).
  *
  * One row per stored file. The backend names the path, measures the file and
- * writes every row; Studio reads it (staff read through PostgREST) and changes
- * it only through the `assets` edge function (CM-S4).
+ * writes every row; Studio reads it and changes it only through the `assets`
+ * edge function (CM-S4).
  * Mirrors `kalam-readers-backend` `core/domain/assets/asset.ts` and
  * `core/contracts/assets.ts`.
  */

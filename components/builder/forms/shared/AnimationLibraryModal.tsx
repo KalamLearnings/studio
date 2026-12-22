@@ -87,7 +87,8 @@ export function AnimationLibraryModal({
     setError(null);
     try {
       const uploaded = await uploadAnimation(file);
-      setAnimations((prev) => [uploaded, ...prev]);
+      // The same file uploaded again answers the animation already stored.
+      setAnimations((prev) => [uploaded, ...prev.filter((a) => a.id !== uploaded.id)]);
       setSelectedUrl(uploaded.url);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");

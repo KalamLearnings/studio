@@ -4,6 +4,8 @@ import {
   adaptRegenerateResult,
   type EditionLocale,
   type EditionUnit,
+  type EditionWork,
+  type ServiceStatus,
   type WireReaderEditions,
   type WireRegenerateResult,
 } from "../api/bookReaderEditions";
@@ -14,10 +16,16 @@ import {
   describeOutcomes,
   describeOutstanding,
   describePlan,
+  describeServiceFailure,
+  describeUnits,
   describeWork,
   editionRows,
+  isQueued,
   isRetryable,
-  isWorking,
+  isStopped,
+  localeBadge,
+  needsAttention,
+  refreshEvery,
   localeProgress,
   outstandingUnits,
   planRequeue,
@@ -90,6 +98,7 @@ const locale = (units: EditionUnit[], over: Partial<EditionLocale> = {}): Editio
   error: null,
   rejectedText: null,
   attempts: 0,
+  work: null,
   publishedRevision: null,
   units,
   ...over,
@@ -135,10 +144,10 @@ describe("progress and retry", () => {
     expect(localeProgress(locale(units))).toEqual({ total: 4, ready: 1, failed: 1, unfinished: 2 });
   });
   it("is working only while the coordinator is queued or running", () => {
-    expect(isWorking(locale(units, { status: "pending" }))).toBe(true);
+    expect(isQueued(locale(units, { status: "pending" }))).toBe(true);
     // A failed language is at rest though its units are still pending.
-    expect(isWorking(locale(units, { status: "failed" }))).toBe(false);
-    expect(isWorking(locale(units, { status: "ready" }))).toBe(false);
+    expect(isQueued(locale(units, { status: "failed" }))).toBe(false);
+    expect(isQueued(locale(units, { status: "ready" }))).toBe(false);
   });
   it("is retryable when the language or a unit failed, never while it is working", () => {
     expect(isRetryable(locale(units, { status: "failed" }))).toBe(true);
@@ -151,17 +160,17 @@ describe("progress and retry", () => {
     const pending = unit(["edition", "pages", "1", "text"], { status: "pending", text: null });
     const redone = unit(["edition", "pages", "1", "text"], { status: "pending", text: "old" });
     const retried = unit(["edition", "pages", "1", "text"], { status: "pending", text: null, attempts: 2 });
-    expect(unitNote({ status: "pending" }, pending)).toBe("Waiting");
-    expect(unitNote({ status: "pending" }, redone)).toBe("Being redone");
-    expect(unitNote({ status: "failed" }, pending)).toBe("Not started (language failed)");
-    expect(unitNote({ status: "failed" }, retried)).toBe("Not finished (language failed)");
-    expect(unitNote({ status: "failed" }, redone)).toBe("Not finished (language failed)");
-    expect(unitNote({ status: "missing" }, unit(["edition", "title"], { status: "missing", text: null }))).toBe(
+    expect(unitNote({ status: "pending", work: null }, pending)).toBe("Waiting");
+    expect(unitNote({ status: "pending", work: null }, redone)).toBe("Being redone");
+    expect(unitNote({ status: "failed", work: null }, pending)).toBe("Not started (language failed)");
+    expect(unitNote({ status: "failed", work: null }, retried)).toBe("Not finished (language failed)");
+    expect(unitNote({ status: "failed", work: null }, redone)).toBe("Not finished (language failed)");
+    expect(unitNote({ status: "missing", work: null }, unit(["edition", "title"], { status: "missing", text: null }))).toBe(
       "Not queued",
     );
-    expect(unitNote({ status: "failed" }, unit(["edition", "title"], { status: "stale" }))).toBe("Out of date");
-    expect(unitNote({ status: "failed" }, unit(["edition", "title"]))).toBeNull();
-    expect(unitNote({ status: "failed" }, unit(["edition", "title"], { status: "failed" }))).toBeNull();
+    expect(unitNote({ status: "failed", work: null }, unit(["edition", "title"], { status: "stale" }))).toBe("Out of date");
+    expect(unitNote({ status: "failed", work: null }, unit(["edition", "title"]))).toBeNull();
+    expect(unitNote({ status: "failed", work: null }, unit(["edition", "title"], { status: "failed" }))).toBeNull();
   });
 });
 
@@ -255,9 +264,9 @@ describe("cost", () => {
   it("sums and describes", () => {
     const sum = sumPlans([planRequeue(ready("fr"), ready("fr").units), planRetry(stopped())]);
     expect(sum).toEqual({ units: 24, translations: 23, voiceCalls: 12 });
-    expect(describeWork(sum)).toBe("24 units (23 translations and 12 voice calls)");
+    expect(describeUnits(sum)).toBe("24 units (23 translations and 12 voice calls)");
     expect(describePlan({ translations: 1, voiceCalls: 0 })).toBe("1 translation");
-    expect(describeWork({ units: 1, translations: 0, voiceCalls: 1 })).toBe("1 unit (1 voice call)");
+    expect(describeUnits({ units: 1, translations: 0, voiceCalls: 1 })).toBe("1 unit (1 voice call)");
   });
   it("reports the plan when the route counted only the units it reset", () => {
     const plan = planRetry(stopped());
@@ -426,5 +435,186 @@ describe("editions adapter", () => {
     });
     expect(adaptRegenerateResult({ state: "already_running", units_queued: 0 }).alreadyRunning).toBe(true);
     expect(adaptRegenerateResult({ state: "queued", units_queued: 4 }).alreadyRunning).toBe(false);
+  });
+});
+
+describe("what a queued language is doing", () => {
+  const work = (state: EditionWork["state"], blockedBy: EditionWork["blockedBy"] = null): EditionWork => ({
+    state,
+    blockedBy,
+    lastActivityAt: "2026-12-22T17:43:02Z",
+  });
+  const queued = (state: EditionWork["state"], blockedBy: EditionWork["blockedBy"] = null) =>
+    locale([unit(["edition", "title"], { status: "pending", text: null })], { work: work(state, blockedBy) });
+
+  it("is stopped only when it is queued and stalled or blocked", () => {
+    expect(isStopped(queued("stalled"))).toBe(true);
+    expect(isStopped(queued("blocked", "translator"))).toBe(true);
+    expect(isStopped(queued("working"))).toBe(false);
+    expect(isStopped(queued("queued"))).toBe(false);
+    // A leftover work state on a language that is not queued means nothing.
+    expect(isStopped(locale([], { status: "failed", work: work("stalled") }))).toBe(false);
+    expect(isStopped(locale([], { status: "pending", work: null }))).toBe(false);
+  });
+
+  it("a stopped language needs attention but is not retried as failed", () => {
+    expect(needsAttention(queued("stalled"))).toBe(true);
+    expect(isRetryable(queued("stalled"))).toBe(false);
+    expect(needsAttention(queued("working"))).toBe(false);
+    expect(needsAttention(locale([], { status: "failed" }))).toBe(true);
+    expect(needsAttention(locale([unit(["edition", "title"])], { status: "ready" }))).toBe(false);
+  });
+
+  it("badges say what is happening, not only that it is queued", () => {
+    expect(localeBadge(queued("working"))).toEqual({ label: "Working", tone: "busy" });
+    expect(localeBadge(queued("queued"))).toEqual({ label: "Queued", tone: "busy" });
+    expect(localeBadge(queued("stalled"))).toEqual({ label: "Stopped", tone: "bad" });
+    expect(localeBadge(queued("blocked", "voice"))).toEqual({ label: "On hold", tone: "bad" });
+    expect(localeBadge(locale([], { status: "pending", work: null }))).toEqual({ label: "Working", tone: "busy" });
+    expect(localeBadge(locale([], { status: "ready" }))).toEqual({ label: "Ready", tone: "ok" });
+    expect(localeBadge(locale([], { status: "failed" }))).toEqual({ label: "Failed", tone: "bad" });
+    expect(localeBadge(locale([], { status: "stale" })).label).toBe("Out of date");
+    expect(localeBadge(locale([], { status: "missing" })).label).toBe("Not queued");
+  });
+
+  it("describes the work, with an action only when the language stopped", () => {
+    expect(describeWork(queued("working"))).toEqual({ stopped: false, text: "Working, this updates by itself" });
+    expect(describeWork(queued("queued"))).toEqual({ stopped: false, text: "Queued, it starts by itself" });
+    expect(describeWork(queued("stalled"))).toEqual({
+      stopped: true,
+      text: "Nothing is working on this language. It stopped before it finished.",
+      action: "Start again",
+    });
+    expect(describeWork(queued("blocked", "translator"))).toEqual({
+      stopped: true,
+      text: "On hold: the translation service is refusing us. See the notice above.",
+      action: "Try again",
+    });
+    expect(describeWork(queued("blocked", "voice"))?.text).toContain("voice service");
+    expect(describeWork(queued("blocked"))?.text).toContain("a service is refusing us");
+    expect(describeWork(locale([], { status: "failed" }))).toBeNull();
+    expect(describeWork(locale([], { status: "ready" }))).toBeNull();
+  });
+
+  it("unit notes follow the language: waiting only while something is working on it", () => {
+    const waiting = unit(["edition", "title"], { status: "pending", text: null });
+    const kept = unit(["edition", "pages", "0", "text"], { status: "pending", text: "x" });
+    expect(unitNote(queued("working"), waiting)).toBe("Waiting");
+    expect(unitNote(queued("queued"), waiting)).toBe("Waiting");
+    expect(unitNote(queued("stalled"), waiting)).toBe("Not started");
+    expect(unitNote(queued("stalled"), kept)).toBe("Not finished");
+    expect(unitNote(queued("blocked", "translator"), waiting)).toBe("On hold");
+    expect(unitNote(queued("stalled"), unit(["edition", "title"]))).toBeNull();
+  });
+
+  it("refreshes often while something moves, slowly when everything queued has stopped, never at rest", () => {
+    expect(refreshEvery([])).toBe(false);
+    expect(refreshEvery([locale([], { status: "ready" }), locale([], { status: "failed" })])).toBe(false);
+    expect(refreshEvery([queued("working")])).toBe(8000);
+    expect(refreshEvery([queued("queued"), queued("stalled")])).toBe(8000);
+    expect(refreshEvery([queued("stalled"), queued("blocked", "voice"), locale([], { status: "ready" })])).toBe(30000);
+  });
+});
+
+describe("a service that is refusing us", () => {
+  const service = (over: Partial<ServiceStatus> = {}): ServiceStatus => ({
+    service: "translator",
+    failing: true,
+    error: { code: "no_credit", message: "Insufficient credits", at: "2026-12-22T16:21:37Z" },
+    lastOkAt: "2026-12-21T10:45:57Z",
+    ...over,
+  });
+  const code = (c: NonNullable<ServiceStatus["error"]>["code"], s: ServiceStatus["service"] = "translator") =>
+    describeServiceFailure(service({ service: s, error: { code: c, message: null, at: "2026-12-22T16:21:37Z" } }));
+
+  it("says nothing for a healthy service", () => {
+    expect(describeServiceFailure(service({ failing: false, error: null }))).toBeNull();
+    expect(describeServiceFailure(service({ failing: true, error: null }))).toBeNull();
+  });
+
+  it("says what is wrong and what to do, in plain words", () => {
+    expect(code("no_credit")).toEqual({
+      title: "The translation service (OpenRouter) is out of credit. Translations for every book are on hold.",
+      action: "Top up OpenRouter, then press Try again on a language.",
+    });
+    expect(code("no_credit", "voice")).toEqual({
+      title: "The voice service (ElevenLabs) is out of credit. Narration for every book is on hold.",
+      action: "Top up ElevenLabs, then press Try again on a language.",
+    });
+    expect(code("auth")?.title).toContain("is rejecting our key");
+    expect(code("not_configured")?.title).toContain("has no key on this environment");
+    expect(code("rate_limited")?.title).toContain("says we are sending too much");
+    expect(code("unavailable")?.title).toContain("is not answering");
+    expect(code("unavailable")?.action).toBe("Wait a few minutes, then press Try again on a language.");
+  });
+});
+
+describe("adapting the queue fields", () => {
+  const wireLocale = (over: Partial<WireReaderEditions["locales"][number]>) =>
+    ({
+      code: "ar",
+      english_name: "Arabic",
+      native_name: "العربية",
+      locale_status: "live",
+      live: true,
+      reading_direction: "rtl",
+      status: "pending",
+      error: null,
+      rejected_text: null,
+      attempts: 0,
+      updated_at: "2026-12-22T17:43:02Z",
+      progress: { ready: 0, total: 0 },
+      published_revision: null,
+      edition: null,
+      units: [],
+      ...over,
+    }) satisfies WireReaderEditions["locales"][number];
+
+  it("reads services and each queued language's work", () => {
+    const adapted = adaptReaderEditions({
+      book_id: "b",
+      source_hash: "h",
+      services: [
+        {
+          service: "translator",
+          failing: true,
+          error: { code: "no_credit", message: "Insufficient credits", at: "2026-12-22T16:21:37Z" },
+          last_ok_at: "2026-12-21T10:45:57Z",
+        },
+      ],
+      locales: [
+        wireLocale({ work: { state: "blocked", blocked_by: "translator", last_activity_at: "2026-12-22T17:43:02Z" } }),
+        wireLocale({ code: "en", status: "ready", work: null }),
+      ],
+    });
+    expect(adapted.services).toEqual([
+      {
+        service: "translator",
+        failing: true,
+        error: { code: "no_credit", message: "Insufficient credits", at: "2026-12-22T16:21:37Z" },
+        lastOkAt: "2026-12-21T10:45:57Z",
+      },
+    ]);
+    expect(adapted.locales[0].work).toEqual({
+      state: "blocked",
+      blockedBy: "translator",
+      lastActivityAt: "2026-12-22T17:43:02Z",
+    });
+    expect(adapted.locales[1].work).toBeNull();
+  });
+
+  it("a backend that does not report them: no services, and a queued language reads as working", () => {
+    const adapted = adaptReaderEditions({
+      book_id: "b",
+      source_hash: "h",
+      locales: [wireLocale({}), wireLocale({ code: "ur", status: "failed" })],
+    });
+    expect(adapted.services).toEqual([]);
+    expect(adapted.locales[0].work).toEqual({
+      state: "working",
+      blockedBy: null,
+      lastActivityAt: "2026-12-22T17:43:02Z",
+    });
+    expect(adapted.locales[1].work).toBeNull();
   });
 });

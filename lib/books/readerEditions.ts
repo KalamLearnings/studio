@@ -3,7 +3,14 @@
  * editions are grouped, summarised and costed. No React, no fetching.
  */
 
-import type { EditionLocale, EditionStatus, EditionUnit, RegenerateResult } from "@/lib/api/bookReaderEditions";
+import type {
+  EditionLocale,
+  EditionStatus,
+  EditionUnit,
+  RegenerateResult,
+  ServiceName,
+  ServiceStatus,
+} from "@/lib/api/bookReaderEditions";
 import type { ReaderSourceContent } from "./readerSource";
 import { displayStoryText } from "./storyWords";
 
@@ -97,25 +104,141 @@ export function localeProgress(locale: EditionLocale): LocaleProgress {
 }
 
 /**
- * Whether the backend worker has the language: its coordinator is queued or
- * running. A failed language is at rest, whatever its units say: the worker
- * stops at the first unit that fails and leaves the rest pending.
+ * Whether the language is queued for the backend worker. A queued language
+ * cannot be regenerated (that would pay for the same work twice), but it is
+ * not always being worked on: see `isStopped`. A failed language is at rest,
+ * whatever its units say: the worker stops at the first unit that fails and
+ * leaves the rest pending.
  */
-export function isWorking(locale: Pick<EditionLocale, "status">): boolean {
+export function isQueued(locale: Pick<EditionLocale, "status">): boolean {
   return locale.status === "pending";
 }
 
-/** Whether a retry has something to pick up. Never while the worker has the language. */
+type Queued = Pick<EditionLocale, "status" | "work">;
+
+/**
+ * A queued language nobody is working on: the worker stopped or never started
+ * (`stalled`), or a service it needs is refusing us (`blocked`). It stays that
+ * way until someone starts it again.
+ */
+export function isStopped(locale: Queued): boolean {
+  return isQueued(locale) && (locale.work?.state === "stalled" || locale.work?.state === "blocked");
+}
+
+/** Whether a retry has something to pick up. Never while the language is queued. */
 export function isRetryable(locale: EditionLocale): boolean {
-  if (isWorking(locale)) return false;
+  if (isQueued(locale)) return false;
   return locale.status === "failed" || locale.status === "stale" || localeProgress(locale).failed > 0;
 }
 
+/** A language a person has to do something about: it failed, or it is queued and stopped. */
+export function needsAttention(locale: EditionLocale): boolean {
+  return isRetryable(locale) || isStopped(locale);
+}
+
+/** The badge of a language: its status, and for a queued one what it is doing. */
+export function localeBadge(locale: Queued): { label: string; tone: "ok" | "busy" | "bad" | "quiet" } {
+  if (locale.status === "ready") return { label: "Ready", tone: "ok" };
+  if (locale.status === "failed") return { label: "Failed", tone: "bad" };
+  if (locale.status === "stale") return { label: "Out of date", tone: "quiet" };
+  if (locale.status === "missing") return { label: "Not queued", tone: "quiet" };
+  if (locale.work?.state === "stalled") return { label: "Stopped", tone: "bad" };
+  if (locale.work?.state === "blocked") return { label: "On hold", tone: "bad" };
+  if (locale.work?.state === "queued") return { label: "Queued", tone: "busy" };
+  return { label: "Working", tone: "busy" };
+}
+
+/**
+ * How often the list refreshes by itself, in milliseconds; false when nothing
+ * is queued. A stopped language changes only when someone starts it again (or
+ * the backend's own sweep does), so it is checked less often.
+ */
+export function refreshEvery(locales: readonly Queued[]): number | false {
+  const queued = locales.filter(isQueued);
+  if (!queued.length) return false;
+  return queued.every(isStopped) ? 30_000 : 8_000;
+}
+
+const SERVICE_WORDS: Record<ServiceName, { name: string; provider: string; work: string }> = {
+  translator: { name: "translation service", provider: "OpenRouter", work: "Translations" },
+  voice: { name: "voice service", provider: "ElevenLabs", work: "Narration" },
+};
+
+/** A failing service in plain words: what is wrong, and what to do. */
+export function describeServiceFailure(service: ServiceStatus): { title: string; action: string } | null {
+  if (!service.failing || !service.error) return null;
+  const { name, provider, work } = SERVICE_WORDS[service.service];
+  const hold = `${work} for every book ${service.service === "voice" ? "is" : "are"} on hold.`;
+  switch (service.error.code) {
+    case "no_credit":
+      return {
+        title: `The ${name} (${provider}) is out of credit. ${hold}`,
+        action: `Top up ${provider}, then press Try again on a language.`,
+      };
+    case "auth":
+      return {
+        title: `The ${name} (${provider}) is rejecting our key. ${hold}`,
+        action: "The key on this environment needs fixing. Then press Try again on a language.",
+      };
+    case "not_configured":
+      return {
+        title: `The ${name} (${provider}) has no key on this environment. ${hold}`,
+        action: "A key has to be set on the backend. Then press Try again on a language.",
+      };
+    case "rate_limited":
+      return {
+        title: `The ${name} (${provider}) says we are sending too much. ${hold}`,
+        action: "Wait a few minutes, then press Try again on a language.",
+      };
+    case "unavailable":
+      return {
+        title: `The ${name} (${provider}) is not answering. ${hold}`,
+        action: "Wait a few minutes, then press Try again on a language.",
+      };
+  }
+}
+
+/**
+ * What a queued language is doing, in the view's words. `stopped` languages
+ * get a notice and a button; the others a quiet status line.
+ */
+export function describeWork(
+  locale: Queued,
+): { stopped: true; text: string; action: string } | { stopped: false; text: string } | null {
+  if (!isQueued(locale)) return null;
+  switch (locale.work?.state) {
+    case "stalled":
+      return {
+        stopped: true,
+        text: "Nothing is working on this language. It stopped before it finished.",
+        action: "Start again",
+      };
+    case "blocked": {
+      const blockedBy = locale.work.blockedBy;
+      return {
+        stopped: true,
+        text: blockedBy
+          ? `On hold: the ${SERVICE_WORDS[blockedBy].name} is refusing us. See the notice above.`
+          : "On hold: a service is refusing us. See the notice above.",
+        action: "Try again",
+      };
+    }
+    case "queued":
+      return { stopped: false, text: "Queued, it starts by itself" };
+    default:
+      return { stopped: false, text: "Working, this updates by itself" };
+  }
+}
+
 /** What a unit that is not ready is doing, in the view's words; null for a ready or failed unit. */
-export function unitNote(locale: Pick<EditionLocale, "status">, unit: EditionUnit): string | null {
+export function unitNote(locale: Queued, unit: EditionUnit): string | null {
   if (unit.status === "ready" || unit.status === "failed") return null;
   if (unit.status === "stale") return "Out of date";
-  if (isWorking(locale)) return unit.text ? "Being redone" : "Waiting";
+  if (isStopped(locale)) {
+    if (locale.work?.state === "blocked") return "On hold";
+    return unit.text ? "Not finished" : "Not started";
+  }
+  if (isQueued(locale)) return unit.text ? "Being redone" : "Waiting";
   if (locale.status === "failed") {
     return unit.text || unit.attempts > 0 ? "Not finished (language failed)" : "Not started (language failed)";
   }
@@ -203,7 +326,7 @@ export function describePlan(plan: Pick<RegeneratePlan, "translations" | "voiceC
 }
 
 /** `5 units (3 translations and 2 voice calls)`. */
-export function describeWork(plan: RegeneratePlan): string {
+export function describeUnits(plan: RegeneratePlan): string {
   return `${plan.units} unit${plan.units === 1 ? "" : "s"} (${describePlan(plan)})`;
 }
 
@@ -240,7 +363,7 @@ export function describeOutcomes(outcomes: readonly RequeueOutcome[]): {
   const single = outcomes.length === 1;
   return {
     queued: queued.length
-      ? `Queued ${describeWork(sumPlans(queued.map((o) => o.work)))}${single ? "" : ` in ${names(queued)}`}. Progress updates here.`
+      ? `Queued ${describeUnits(sumPlans(queued.map((o) => o.work)))}${single ? "" : ` in ${names(queued)}`}. Progress updates here.`
       : null,
     alreadyRunning: running.length
       ? `${names(running)}: already being worked on, nothing new was queued.`

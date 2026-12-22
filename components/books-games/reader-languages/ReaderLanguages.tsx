@@ -8,9 +8,15 @@
  * Regenerating a language, one page's text or narration, and retrying what
  * failed all go through the backend's requeue routes behind a confirm dialog
  * that states the credit they spend; the backend worker does the paid calls.
+ *
+ * A queued language is not always being worked on. The backend says what each
+ * one is doing and whether the translator or the voice is refusing us: a
+ * stopped language gets a notice and a button to start it again, and a
+ * refusing service gets a notice above every language.
  */
 
 import * as React from "react";
+import { formatDistanceToNow } from "date-fns";
 import { AlertTriangle, Loader2, Pause, Play, RefreshCw, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
@@ -24,6 +30,7 @@ import {
   type EditionUnit,
   type RegenerateResult,
   type RegenerateWhat,
+  type ServiceStatus,
 } from "@/lib/api/bookReader";
 import {
   useReaderEditions,
@@ -37,11 +44,16 @@ import {
   describeOutcomes,
   describeOutstanding,
   describePlan,
+  describeServiceFailure,
+  describeWork,
   editionRows,
   formatDuration,
+  isQueued,
   isRetryable,
-  isWorking,
+  isStopped,
+  localeBadge,
   localeProgress,
+  needsAttention,
   planRequeue,
   planRetry,
   queuedWork,
@@ -69,11 +81,21 @@ const STATUS_BADGE: Record<EditionStatus, { label: string; variant: BadgeProps["
   missing: { label: "Not queued", variant: "outline" },
 };
 
+const BADGE_TONE: Record<ReturnType<typeof localeBadge>["tone"], BadgeProps["variant"]> = {
+  ok: "default",
+  busy: "secondary",
+  bad: "destructive",
+  quiet: "outline",
+};
+
 const WORKING_TITLE = "This language is being worked on";
+const STOPPED_TITLE = "Start this language again first";
 
 /** A requeue the person has asked for and not yet confirmed. */
 type ReaderAction =
   | { kind: "retry"; locales: EditionLocale[] }
+  /** A queued language that stopped: the worker is started again for what is left. */
+  | { kind: "start"; locale: EditionLocale; label: string }
   | { kind: "locale"; locale: EditionLocale }
   | {
       kind: "unit";
@@ -91,7 +113,7 @@ type Spelling = ReadonlyMap<string, string>;
 const BOTH: RegenerateWhat = { text: true, audio: true };
 
 /** What an action will run, from the list as it stood when the person asked. */
-function actionPlan(action: Exclude<ReaderAction, { kind: "retry" }>): RegeneratePlan {
+function actionPlan(action: Exclude<ReaderAction, { kind: "retry" | "start" }>): RegeneratePlan {
   return action.kind === "locale"
     ? planRequeue(action.locale, action.locale.units, BOTH)
     : planRequeue(action.locale, [action.unit], action.what);
@@ -113,7 +135,7 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
   const sourceContent = source.data?.source?.content ?? null;
   const locales = editions.data?.locales ?? [];
   // Chosen once, when the list first arrives: a later refresh never moves the pane by itself.
-  const opening = locales.find(isRetryable) ?? locales[0] ?? null;
+  const opening = locales.find(needsAttention) ?? locales[0] ?? null;
   if (selected === null && opening) setSelected(opening.code);
   const current = locales.find((l) => l.code === selected) ?? opening;
   const currentCode = current?.code ?? null;
@@ -142,16 +164,19 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
   }
 
   const retryable = locales.filter(isRetryable);
-  const working = locales.filter(isWorking);
+  const attention = locales.filter(needsAttention);
+  const working = locales.filter((l) => isQueued(l) && !isStopped(l));
   const english = locales.find((l) => l.code === "en") ?? null;
+  const failing = (editions.data?.services ?? []).filter((s) => s.failing);
 
   const confirm = async () => {
     if (!action) return;
     const jobs =
-      action.kind === "retry"
-        ? action.locales.map((l) => ({
+      action.kind === "retry" || action.kind === "start"
+        ? (action.kind === "retry" ? action.locales : [action.locale]).map((l) => ({
             name: l.englishName,
             plan: planRetry(l),
+            // Both go through retry-failed: it resets what failed and starts the worker for what is left.
             run: () => retryLocale.mutateAsync({ locale: l.code }),
           }))
         : [
@@ -182,7 +207,7 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
             {sourceContent.edition.pages.length} pages · {locales.length} languages ·{" "}
             {locales.filter((l) => l.status === "ready").length} ready
             {working.length > 0 && ` · ${working.length} working`}
-            {retryable.length > 0 && <span className="text-destructive"> · {retryable.length} need attention</span>}
+            {attention.length > 0 && <span className="text-destructive"> · {attention.length} need attention</span>}
           </p>
           <div className="flex items-center gap-2">
             <Button
@@ -210,6 +235,10 @@ export function ReaderLanguages({ bookId }: { bookId: string }) {
             </Button>
           </div>
         </div>
+
+        {failing.map((s) => (
+          <ServiceNotice key={s.service} service={s} />
+        ))}
 
         <div className="grid gap-4 lg:grid-cols-[250px_minmax(0,1fr)]">
           <LocaleList locales={locales} currentCode={currentCode} onSelect={setSelected} />
@@ -267,6 +296,22 @@ function ActionDialog({
     onConfirm,
     onOpenChange: (open: boolean) => !open && onCancel(),
   };
+  if (action.kind === "start") {
+    const l = action.locale;
+    return (
+      <ConfirmSpendDialog
+        {...common}
+        title={`${action.label}: ${l.englishName}`}
+        what={[`${l.englishName}: ${describeOutstanding(l)}`]}
+        cost={describePlan(planRetry(l))}
+        notes={[
+          "Only what is not finished runs. Ready units are not touched and not charged.",
+          "If the service is still refusing us, nothing is charged and the language stays on hold.",
+        ]}
+        confirmLabel={action.label}
+      />
+    );
+  }
   if (action.kind === "retry") {
     const plan = sumPlans(action.locales.map(planRetry));
     return (
@@ -361,6 +406,25 @@ function EditionsUnavailable({ error, onRefresh }: { error: unknown; onRefresh: 
   );
 }
 
+/** A service that is refusing us, for the whole page: it holds up every language that still needs it. */
+function ServiceNotice({ service }: { service: ServiceStatus }) {
+  const words = describeServiceFailure(service);
+  if (!words || !service.error) return null;
+  return (
+    <div role="alert" className="flex items-start gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-3">
+      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
+      <div className="min-w-0 space-y-1 text-sm">
+        <p className="font-medium text-destructive">{words.title}</p>
+        <p>{words.action}</p>
+        <p className="break-words text-xs text-muted-foreground">
+          Last tried {formatDistanceToNow(new Date(service.error.at), { addSuffix: true })}.
+          {service.error.message && ` It answered: ${service.error.message}`}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function LocaleList({
   locales,
   currentCode,
@@ -374,7 +438,7 @@ function LocaleList({
     <ul className="space-y-1.5 self-start" aria-label="Languages">
       {locales.map((l) => {
         const p = localeProgress(l);
-        const badge = STATUS_BADGE[l.status];
+        const badge = localeBadge(l);
         const pct = p.total ? Math.round((p.ready / p.total) * 100) : 0;
         return (
           <li key={l.code}>
@@ -400,7 +464,7 @@ function LocaleList({
                     {l.nativeName}
                   </span>
                 </span>
-                <Badge variant={badge.variant} className="shrink-0">
+                <Badge variant={BADGE_TONE[badge.tone]} className="shrink-0">
                   {badge.label}
                 </Badge>
               </div>
@@ -451,10 +515,12 @@ function LocalePane({
   const rows = React.useMemo(() => editionRows(source, locale), [source, locale]);
   const enRows = React.useMemo(() => (english ? editionRows(source, english) : null), [source, english]);
   const progress = localeProgress(locale);
-  const badge = STATUS_BADGE[locale.status];
+  const badge = localeBadge(locale);
   const isSource = locale.code === "en";
   const rtl = locale.readingDirection === "rtl";
-  const working = isWorking(locale);
+  const queued = isQueued(locale);
+  const work = describeWork(locale);
+  const lastActivity = locale.work?.lastActivityAt ? new Date(locale.work.lastActivityAt) : null;
 
   return (
     <section className="min-w-0 rounded-md border">
@@ -469,20 +535,22 @@ function LocalePane({
               {locale.nativeName}
             </span>
           </h3>
-          <Badge variant={badge.variant}>{badge.label}</Badge>
+          <Badge variant={BADGE_TONE[badge.tone]}>{badge.label}</Badge>
           <span className="text-xs tabular-nums text-muted-foreground">
             {progress.ready}/{progress.total} units
             {progress.failed > 0 && ` · ${progress.failed} failed`}
-            {progress.unfinished > 0 && ` · ${progress.unfinished} ${working ? "waiting" : "not finished"}`}
+            {progress.unfinished > 0 && ` · ${progress.unfinished} ${work && !work.stopped ? "waiting" : "not finished"}`}
           </span>
           <span className="text-xs text-muted-foreground">
             {isSource ? "Source language (narrated, not translated)" : rtl ? "Right to left" : "Left to right"}
           </span>
-          {working ? (
-            // No regenerate while the worker has the language: a second requeue would pay for the same work twice.
-            <p role="status" className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Working, this updates by itself
-            </p>
+          {work ? (
+            // No regenerate while the language is queued: a second requeue would pay for the same work twice.
+            !work.stopped && (
+              <p role="status" className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> {work.text}
+              </p>
+            )
           ) : (
             <div className="ml-auto flex items-center gap-2">
               {isRetryable(locale) && (
@@ -507,6 +575,31 @@ function LocalePane({
             </div>
           )}
         </div>
+        {work?.stopped && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
+            <p className="min-w-0 flex-1">
+              <span className="font-medium text-destructive">{work.text}</span>
+              {lastActivity && (
+                <span className="text-muted-foreground">
+                  {" "}
+                  Last touched {formatDistanceToNow(lastActivity, { addSuffix: true })}.
+                </span>
+              )}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              onClick={() => onAction({ kind: "start", locale, label: work.action })}
+            >
+              <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> {work.action}
+            </Button>
+          </div>
+        )}
         {locale.status === "failed" && (
           <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs">
             <p className="font-medium text-destructive">
@@ -541,7 +634,7 @@ function LocalePane({
             locale={locale}
             spelling={spelling}
             player={player}
-            locked={busy || working}
+            locked={busy || queued}
             onAction={onAction}
           />
         ))}
@@ -564,7 +657,7 @@ function PageRow({
   locale: EditionLocale;
   spelling: Spelling;
   player: NarrationPlayer;
-  /** true: a requeue is being sent or the worker has the language, so nothing here can be regenerated. */
+  /** true: a requeue is being sent or the language is queued, so nothing here can be regenerated. */
   locked: boolean;
   onAction: OnAction;
 }) {
@@ -646,7 +739,7 @@ function RowActions({
 }) {
   if (!unit) return null;
   const ask = (what: RegenerateWhat) => onAction({ kind: "unit", locale, unit, label, what });
-  const workingTitle = isWorking(locale) ? WORKING_TITLE : undefined;
+  const workingTitle = isStopped(locale) ? STOPPED_TITLE : isQueued(locale) ? WORKING_TITLE : undefined;
   return (
     <div className="flex gap-1">
       <Button

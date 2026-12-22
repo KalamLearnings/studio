@@ -15,7 +15,7 @@ import {
   saveReaderSource,
   type RegenerateWhat,
 } from '@/lib/api/bookReader';
-import { isWorking } from '@/lib/books/readerEditions';
+import { refreshEvery } from '@/lib/books/readerEditions';
 import type { ReaderSourceContent } from '@/lib/books/readerSource';
 
 const key = (bookId: string | null) => ['book-reader-source', bookId] as const;
@@ -45,8 +45,8 @@ export function useSaveReaderSource(bookId: string) {
 
 /**
  * The book's language editions. The list refreshes while a language is queued
- * or running; a failed language is at rest however many of its units never
- * started, so it does not keep the list polling.
+ * (less often when every queued one has stopped); a failed language is at rest
+ * however many of its units never started, so it does not keep the list polling.
  */
 export function useReaderEditions(bookId: string | null) {
   return useQuery({
@@ -55,7 +55,7 @@ export function useReaderEditions(bookId: string | null) {
     enabled: !!bookId,
     staleTime: 10 * 1000,
     retry: (failures, error) => failures < 1 && !isEditionsRouteMissing(error),
-    refetchInterval: (query) => (query.state.data?.locales.some(isWorking) ? 8000 : false),
+    refetchInterval: (query) => refreshEvery(query.state.data?.locales ?? []),
   });
 }
 
